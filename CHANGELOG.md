@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/nicknisi/tm/compare/v0.4.5...v0.5.0) (2026-12-28)
+
+
+### Features
+
+* rewrite tm in Blood ([#14](https://github.com/nicknisi/tm/issues/14)) ([df8ebbc](https://github.com/nicknisi/tm/commit/df8ebbc442bf20d79cbc5953ed6a4f2efe39bf8e))
+
 ## [0.4.5](https://github.com/nicknisi/tm/compare/v0.4.4...v0.4.5) (2026-10-09)
 
 
