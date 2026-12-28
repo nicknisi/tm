@@ -1,0 +1,183 @@
+namespace tm
+
+priv fn test_session(name: str) -> Session {
+    Session {
+        id: "$$$name",
+        name: name.clone(),
+        attached: false,
+        window_count: 1u64,
+        current_window: .None,
+        last_activity: .None,
+        preview: [],
+        preview_error: .None,
+    }
+}
+
+test "App selects current session when present" {
+    let app = App.new([test_session("dev"), test_session("logs"), test_session("notes")], .Some("logs"))
+    assert app.selected_index == 1u64
+}
+
+test "App clamps navigation at grid edges" {
+    let app = App.new([test_session("one"), test_session("two"), test_session("three")], .None)
+
+    app.move_left()
+    assert app.selected_index == 0u64
+
+    app.move_right()
+    app.move_right()
+    app.move_right()
+    assert app.selected_index == 2u64
+
+    app.move_down(2u64)
+    assert app.selected_index == 2u64
+
+    app.move_up(2u64)
+    assert app.selected_index == 0u64
+}
+
+test "App preserves selected session by name after refresh" {
+    let app = App.new([test_session("dev"), test_session("logs"), test_session("notes")], .None)
+    app.selected_index = 1u64
+
+    app.replace_sessions([test_session("new"), test_session("logs"), test_session("dev")])
+
+    let .Some(sel) = app.selected_session() else { assert false; return }
+    assert sel.name == "logs"
+}
+
+test "App search filters sessions by fuzzy name" {
+    let app = App.new(
+        [test_session("backend-api"), test_session("frontend"), test_session("database")],
+        .None,
+    )
+
+    app.start_search()
+    app.push_search_char("b")
+    app.push_search_char("a")
+
+    let visible = app.visible_sessions()
+    assert visible.len() == 2u64
+    assert visible[0].name == "backend-api"
+    assert visible[1].name == "database"
+}
+
+test "App selected session uses filtered selection" {
+    let app = App.new(
+        [test_session("backend"), test_session("frontend"), test_session("database")],
+        .None,
+    )
+
+    app.start_search()
+    app.push_search_char("f")
+
+    assert app.selected_index == 0u64
+    let .Some(sel) = app.selected_session() else { assert false; return }
+    assert sel.name == "frontend"
+}
+
+test "App is_create_mode is true only when query is non-empty and matches nothing" {
+    let app = App.new([test_session("backend"), test_session("frontend")], .None)
+
+    assert !app.is_create_mode()
+    app.start_search()
+    assert !app.is_create_mode()
+    app.push_search_char("z")
+    assert app.is_create_mode()
+    assert app.pending_create_name() == .Some("z")
+    app.pop_search_char()
+    app.push_search_char("b")
+    assert !app.is_create_mode()
+}
+
+test "App clearing search restores all sessions" {
+    let app = App.new([test_session("backend"), test_session("frontend")], .None)
+
+    app.start_search()
+    app.push_search_char("f")
+    app.clear_search()
+
+    assert !app.is_searching()
+    assert app.visible_session_count() == 2u64
+}
+
+test "App up from first row keeps selection in place" {
+    let app = App.new([test_session("one"), test_session("two"), test_session("three")], .None)
+    app.selected_index = 1u64
+    app.move_up(2u64)
+    assert app.selected_index == 1u64
+}
+
+test "App down to incomplete row selects nearest card" {
+    let app = App.new(
+        [test_session("one"), test_session("two"), test_session("three"), test_session("four"), test_session("five")],
+        .None,
+    )
+    app.selected_index = 2u64
+    app.move_down(3u64)
+    assert app.selected_index == 4u64
+}
+
+test "App view_mode defaults to grid" {
+    let app = App.new([test_session("one")], .None)
+    assert app.view_mode == .Grid
+}
+
+test "App view_mode toggles between grid and list" {
+    let app = App.new([test_session("one")], .None)
+    app.toggle_view_mode()
+    assert app.view_mode == .List
+    app.toggle_view_mode()
+    assert app.view_mode == .Grid
+}
+
+test "App view_mode preserves selection across toggle" {
+    let app = App.new([test_session("one"), test_session("two"), test_session("three")], .None)
+    app.selected_index = 2u64
+    app.toggle_view_mode()
+    assert app.selected_index == 2u64
+}
+
+test "sessions_equal compares equal lists" {
+    let a = [test_session("dev"), test_session("logs")]
+    let b = [test_session("dev"), test_session("logs")]
+    assert sessions_equal(a, b)
+}
+
+test "sessions_equal detects length changes" {
+    let a = [test_session("dev")]
+    let b: Vec<Session> = []
+    assert !sessions_equal(a, b)
+}
+
+test "sessions_equal detects render-relevant field changes" {
+    let a = [test_session("dev")]
+    let b_item = test_session("dev")
+    b_item.attached = true
+    assert !sessions_equal(a, [move b_item])
+}
+
+test "sessions_equal detects preview content changes" {
+    let a_item = test_session("dev")
+    a_item.preview = ["$ ls"]
+    let b_item = test_session("dev")
+    b_item.preview = ["$ ls -la"]
+    assert !sessions_equal([move a_item], [move b_item])
+}
+
+test "sessions_equal ignores last_activity" {
+    let a_item = test_session("dev")
+    a_item.last_activity = .Some("100")
+    let b_item = test_session("dev")
+    b_item.last_activity = .Some("200")
+    assert sessions_equal([move a_item], [move b_item])
+}
+
+test "model fuzzy_matches matches subsequences, case-insensitively, and empty query" {
+    assert fuzzy_matches("backend-api", "ba")
+    assert fuzzy_matches("database", "ba")
+    assert !fuzzy_matches("frontend", "ba")
+    assert fuzzy_matches("Backend", "be")
+    assert fuzzy_matches("backend", "BE")
+    assert fuzzy_matches("anything", "")
+}

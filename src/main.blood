@@ -1,0 +1,290 @@
+namespace tm
+
+pub const VERSION: str = "0.4.5" // x-release-please-version
+priv const REFRESH_INTERVAL_NS: u64 = 500000000u64
+
+pub fn help_text() -> str {
+    let out = std.text.Builder.with_capacity(640u64)
+    out.push_line("tm — grid-based tmux session switcher")
+    out.push_line("")
+    out.push_line("Usage:")
+    out.push_line("  tm                Launch the session switcher TUI")
+    out.push_line("  tm --version, -v  Print version and exit")
+    out.push_line("  tm --help, -h     Show this help and exit")
+    out.push_line("")
+    out.push_line("Keybindings (inside the TUI):")
+    out.push_line("  Arrows / Ctrl-HJKL Move selection")
+    out.push_line("  Type to filter    Live search by session name")
+    out.push_line("  Backspace         Delete a filter character")
+    out.push_line("  Enter             Switch (or create) the session")
+    out.push_line("  Tab               Toggle between grid and list view")
+    out.push_line("  Ctrl-D            Kill the selected session")
+    out.push_line("  Mouse click       Switch to the clicked session")
+    out.push_line("  Esc               Clear filter, or quit if filter is empty")
+    out.push_line("  Ctrl-C            Quit")
+    out.finish()
+}
+
+pub fn handle_cli_flags(args: [str]) -> Option<u8> needs { std.sys.Stdio } {
+    for a in args {
+        if a == "--version" || a == "-v" {
+            let line = "tm $VERSION\n"
+            let ok = try { std.sys.Stdio.write_out(line)?; true } catch { std.sys.IoError { .. } => false }
+            return .Some(if ok { 0u8 } else { 1u8 })
+        }
+    }
+    for a in args {
+        if a == "--help" || a == "-h" {
+            let text = help_text()
+            let ok = try { std.sys.Stdio.write_out(text)?; true } catch { std.sys.IoError { .. } => false }
+            return .Some(if ok { 0u8 } else { 1u8 })
+        }
+    }
+    .None
+}
+
+priv fn refresh_sessions(mut app: App, current_id: Option<str>, mut needs_render: bool)
+    needs { std.sys.Process }
+{
+    if app.error.is_some() { return }
+    let fetched: Option<Vec<Session>> = try {
+        .Some(list_sessions(current_id)?)
+    } catch {
+        TmuxError { .. } => .None,
+    }
+    if fetched is .Some(sessions) {
+        // Only repaint when something render-relevant changed so tmux popups don't flicker.
+        if !sessions_equal(app.sessions, sessions) {
+            app.replace_sessions(move sessions)
+            needs_render = true
+        }
+    }
+}
+
+priv fn try_handle_switch(mut app: App, current_id: Option<str>, mut term: Terminal, mut needs_render: bool) -> bool
+    needs { std.os.Libc, std.os.TermExitBridge, std.sys.Process, std.sys.Stdio }
+{
+    if !app.should_switch { return false }
+    let .Some(session) = app.selected_session() else {
+        app.should_switch = false
+        return false
+    }
+    let already_there = match app.current_session_name {
+        .Some(cur) => cur == session.name,
+        .None => false,
+    }
+    if already_there { return true }
+
+    try {
+        term.restore()
+        if current_id.is_some() {
+            switch_client(session.id)?
+        } else {
+            attach_session(session.id)?
+        }
+        true
+    } catch {
+        TmuxError { message } => {
+            app.error = .Some(message)
+            app.should_switch = false
+            term.enter()
+            needs_render = true
+            false
+        },
+    }
+}
+
+priv fn try_handle_create(mut app: App, current_id: Option<str>, mut term: Terminal, mut needs_render: bool) -> bool
+    needs { std.os.Libc, std.os.TermExitBridge, std.sys.Process, std.sys.Stdio }
+{
+    if !app.should_create { return false }
+    let name_opt = app.pending_create_name()
+    app.should_create = false
+    let .Some(name) = name_opt else { return false }
+
+    try {
+        new_session(name)?
+    } catch {
+        TmuxError { message } => {
+            app.error = .Some(message)
+            needs_render = true
+            return false
+        },
+    }
+
+    try {
+        term.restore()
+        if current_id.is_some() {
+            switch_client(name)?
+        } else {
+            attach_session(name)?
+        }
+        true
+    } catch {
+        TmuxError { message } => {
+            app.error = .Some(message)
+            term.enter()
+            needs_render = true
+            false
+        },
+    }
+}
+
+priv fn try_handle_delete(mut app: App, current_id: Option<str>, mut needs_render: bool)
+    needs { std.sys.Process }
+{
+    if !app.should_delete { return }
+    app.should_delete = false
+    let .Some(session) = app.selected_session() else { return }
+
+    let is_current = match current_id {
+        .Some(cur) => cur == session.id,
+        .None => false,
+    }
+    if is_current {
+        app.error = .Some("Cannot kill the current session (running tm).")
+        needs_render = true
+        return
+    }
+
+    try {
+        kill_session(session.id)?
+        refresh_sessions(mut app, current_id, mut needs_render)
+    } catch {
+        TmuxError { message } => {
+            app.error = .Some(message)
+            needs_render = true
+        },
+    }
+}
+
+priv fn handle_input_bytes(mut app: App, data: [u8], current_id: Option<str>, mut needs_render: bool)
+    needs { std.os.Libc, std.sys.Process }
+{
+    let size = get_terminal_size()
+    let content_height = if size.rows > FOOTER_HEIGHT { size.rows - FOOTER_HEIGHT } else { 0u64 }
+    let content_area = Rect { x: 0u64, y: 0u64, width: size.cols, height: content_height }
+
+    if is_mouse_sequence(data) {
+        if parse_mouse_event(data) is .Some(mouse) {
+            let visible_count = app.visible_session_count()
+            if visible_count > 0u64 {
+                if app.view_mode is .List {
+                    handle_list_mouse(mut app, mouse, content_area)
+                } else {
+                    let grid = calculate_grid(content_area, visible_count)
+                    handle_mouse(mut app, mouse, grid.cards)
+                }
+            }
+            needs_render = true
+        }
+        return
+    }
+
+    let key = parse_key_event(data)
+    let had_error = app.error.is_some()
+    if app.view_mode is .List {
+        handle_key(mut app, key, 1u64)
+    } else {
+        let grid = calculate_grid(content_area, app.visible_session_count())
+        handle_key(mut app, key, grid.columns)
+    }
+    if had_error && app.error.is_none() {
+        refresh_sessions(mut app, current_id, mut needs_render)
+    }
+    needs_render = true
+}
+
+priv fn run_tui() -> u8
+    needs { std.os.Libc, std.os.TermExitBridge, std.os.TermWaitBridge, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio }
+{
+    let args = std.os.args()
+    if handle_cli_flags(args) is .Some(code) {
+        return code
+    }
+
+    let current_name: Option<str> = .None
+    let current_id: Option<str> = .None
+    // Only ask tmux for the current session when $TMUX is set (inside a tmux client).
+    let in_tmux = match std.sys.Env.var("TMUX") {
+        .Some(v) => !v.is_empty(),
+        .None => false,
+    }
+    if in_tmux {
+        current_name = current_session_name()
+        current_id = current_session_id()
+    }
+
+    let app = try {
+        let sessions = list_sessions(current_id)?
+        App.new(move sessions, current_name.clone())
+    } catch {
+        TmuxError { message } => {
+            let a = App.new([], current_name.clone())
+            a.error = .Some(message)
+            a
+        },
+    }
+
+    let palette = Palette.detect()
+    let term = Terminal.new()
+    term.enter()
+    defer term.restore()
+
+    let needs_render = true
+    let next_refresh_ns = std.sys.Clock.now() + REFRESH_INTERVAL_NS
+    let input_buf: [u8; 256] = [0u8; 256]
+
+    loop {
+        try_handle_delete(mut app, current_id, mut needs_render)
+        if needs_render {
+            let size = get_terminal_size()
+            write_frame(term, render(app, size, palette))
+            needs_render = false
+        }
+        if app.should_quit { break }
+        if try_handle_create(mut app, current_id, mut term, mut needs_render) { break }
+        if try_handle_switch(mut app, current_id, mut term, mut needs_render) { break }
+        if needs_render {
+            let size = get_terminal_size()
+            write_frame(term, render(app, size, palette))
+            needs_render = false
+        }
+
+        let now = std.sys.Clock.now()
+        let wait_ns: i64 = if next_refresh_ns > now {
+            (next_refresh_ns - now).to_i64()
+        } else {
+            0i64
+        }
+
+        let bits = wait_terminal_input(term, wait_ns)
+        if bits > 0i32 {
+            if (bits & (WAIT_RESIZE | WAIT_RESUMED)) != 0i32 {
+                needs_render = true
+            }
+            if (bits & WAIT_INPUT) != 0i32 {
+                let n = read_terminal_bytes(mut input_buf)
+                if n > 0i64 {
+                    handle_input_bytes(mut app, input_buf[0u64..n.to_u64()], current_id, mut needs_render)
+                } else if n == 0i64 {
+                    app.should_quit = true
+                }
+            }
+        }
+
+        let after = std.sys.Clock.now()
+        if after >= next_refresh_ns {
+            refresh_sessions(mut app, current_id, mut needs_render)
+            next_refresh_ns = std.sys.Clock.now() + REFRESH_INTERVAL_NS
+        }
+    }
+
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, TermExitBridgeLive, TermWaitBridgeLive } {
+        run_tui()
+    }
+}

@@ -1,0 +1,32 @@
+namespace tm
+
+test "handle_cli_flags prints version for --version and -v" {
+    provide { std.sys.Stdio.Capture } {
+        assert handle_cli_flags(["--version"]) == .Some(0u8)
+        assert std.sys.Stdio.Capture.stdout_text()? == "tm $VERSION\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        assert handle_cli_flags(["-v"]) == .Some(0u8)
+        assert std.sys.Stdio.Capture.stdout_text()? == "tm $VERSION\n"
+    }
+}
+
+test "handle_cli_flags prints help for --help and -h" {
+    provide { std.sys.Stdio.Capture } {
+        assert handle_cli_flags(["--help"]) == .Some(0u8)
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("tm — grid-based tmux session switcher")
+        assert out.contains("tm --version, -v")
+        assert out.contains("Ctrl-D")
+        std.sys.Stdio.Capture.clear_stdout()
+        assert handle_cli_flags(["-h"]) == .Some(0u8)
+        assert std.sys.Stdio.Capture.stdout_text()? == out
+    }
+}
+
+test "handle_cli_flags returns None for normal invocation" {
+    provide { std.sys.Stdio.Capture } {
+        let empty: Vec<str> = []
+        assert handle_cli_flags(empty) == .None
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}

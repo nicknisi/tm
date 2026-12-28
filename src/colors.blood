@@ -1,0 +1,42 @@
+namespace tm
+
+@derive(Copy, Eq, Show)
+pub struct Palette {
+    pub enabled: bool,
+}
+
+pub fn Palette.ansi() -> Palette {
+    Palette { enabled: true }
+}
+
+pub fn Palette.plain() -> Palette {
+    Palette { enabled: false }
+}
+
+pub fn Palette.detect() -> Palette needs { std.sys.Env, std.sys.Stdio } {
+    let is_tty = std.sys.Stdio.is_tty(1i32)
+    let no_color = match std.sys.Env.var("NO_COLOR") {
+        .Some(v) => !v.is_empty(),
+        .None => false,
+    }
+    Palette { enabled: is_tty && !no_color }
+}
+
+priv fn Palette.code(p: Palette, c: str) -> str {
+    if p.enabled { c.clone() } else { "" }
+}
+
+pub fn Palette.reset(p: Palette) -> str { p.code("\x1b[0m") }
+pub fn Palette.bold(p: Palette) -> str { p.code("\x1b[1m") }
+pub fn Palette.dim(p: Palette) -> str { p.code("\x1b[2m") }
+pub fn Palette.red(p: Palette) -> str { p.code("\x1b[0;31m") }
+pub fn Palette.green(p: Palette) -> str { p.code("\x1b[0;32m") }
+pub fn Palette.blue(p: Palette) -> str { p.code("\x1b[0;34m") }
+pub fn Palette.purple(p: Palette) -> str { p.code("\x1b[0;35m") }
+pub fn Palette.cyan(p: Palette) -> str { p.code("\x1b[0;36m") }
+pub fn Palette.cyan_bold(p: Palette) -> str { p.code("\x1b[1;36m") }
+pub fn Palette.yellow(p: Palette) -> str { p.code("\x1b[0;33m") }
+pub fn Palette.yellow_bold(p: Palette) -> str { p.code("\x1b[1;33m") }
+pub fn Palette.green_bold(p: Palette) -> str { p.code("\x1b[1;32m") }
+pub fn Palette.white_bold(p: Palette) -> str { p.code("\x1b[1;37m") }
+pub fn Palette.gray(p: Palette) -> str { p.code("\x1b[0;90m") }

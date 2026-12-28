@@ -1,0 +1,105 @@
+namespace tm
+
+priv fn render_test_session(name: str) -> Session {
+    Session {
+        id: "$$$name",
+        name: name.clone(),
+        attached: false,
+        window_count: 1u64,
+        current_window: .Some("zsh"),
+        last_activity: .None,
+        preview: [],
+        preview_error: .None,
+    }
+}
+
+test "render_list_view renders session rows without preview pane when narrow" {
+    let area = Rect { x: 0u64, y: 0u64, width: 60u64, height: 10u64 }
+    let app = App.new([render_test_session("dev"), render_test_session("logs")], .None)
+    app.view_mode = .List
+    let output = render_list_view(app, area, Palette.plain())
+    assert output.contains("dev")
+    assert output.contains("logs")
+}
+
+test "render_list_view selected session gets arrow indicator" {
+    let area = Rect { x: 0u64, y: 0u64, width: 60u64, height: 10u64 }
+    let app = App.new([render_test_session("dev"), render_test_session("logs")], .None)
+    app.view_mode = .List
+    app.selected_index = 0u64
+    let output = render_list_view(app, area, Palette.plain())
+    assert output.contains("▸")
+}
+
+test "render_list_view shows preview pane when terminal is wide enough" {
+    let wide_area = Rect { x: 0u64, y: 0u64, width: 120u64, height: 10u64 }
+    let s = render_test_session("dev")
+    s.preview = ["$ echo hello", "hello"]
+    s.window_count = 2u64
+    let app = App.new([move s], .None)
+    app.view_mode = .List
+    let output = render_list_view(app, wide_area, Palette.plain())
+    assert output.contains("│")
+    assert output.contains("hello")
+}
+
+test "render_list_view shows create mode entry when no sessions match" {
+    let area = Rect { x: 0u64, y: 0u64, width: 60u64, height: 10u64 }
+    let app = App.new([render_test_session("dev")], .None)
+    app.view_mode = .List
+    app.start_search()
+    app.push_search_char("z")
+    app.push_search_char("z")
+    assert app.is_create_mode()
+    let output = render_list_view(app, area, Palette.plain())
+    assert output.contains("Create:")
+    assert output.contains("zz")
+}
+
+test "render_footer shows Tab hint for list mode in grid view" {
+    let output = render_footer(.None, 120u64, .Grid, true, Palette.plain())
+    assert output.contains("Tab")
+    assert output.contains("list")
+}
+
+test "render_footer shows Tab hint for grid mode in list view" {
+    let output = render_footer(.None, 120u64, .List, true, Palette.plain())
+    assert output.contains("Tab")
+    assert output.contains("grid")
+}
+
+test "render_footer shows Tab hint during search" {
+    let output = render_footer(.Some("foo"), 120u64, .Grid, true, Palette.plain())
+    assert output.contains("Tab")
+}
+
+test "render_footer shows create hint when no sessions" {
+    let output = render_footer(.None, 120u64, .Grid, false, Palette.plain())
+    assert output.contains("create")
+    assert !output.contains("filter")
+}
+
+test "render with no sessions shows welcome screen" {
+    let app = App.new([], .None)
+    let output = render(app, TerminalSize { cols: 80u64, rows: 24u64 }, Palette.plain())
+    assert output.contains("No sessions running.")
+    assert output.contains("Type a name and press Enter")
+    assert output.contains("to create your first session.")
+}
+
+test "render typing with no sessions morphs into create card" {
+    let app = App.new([], .None)
+    app.start_search()
+    app.push_search_char("a")
+    let output = render(app, TerminalSize { cols: 80u64, rows: 24u64 }, Palette.plain())
+    assert output.contains("Create:")
+    assert !output.contains("No sessions running.")
+}
+
+test "render with error shows message and dismissal hint" {
+    let app = App.new([], .None)
+    app.error = .Some("something failed")
+    let output = render(app, TerminalSize { cols: 80u64, rows: 24u64 }, Palette.plain())
+    assert output.contains("something failed")
+    assert output.contains("Press any key to continue")
+}

@@ -1,0 +1,88 @@
+namespace tm
+
+test "calculate_grid fits default cards (8 sessions on 100x30)" {
+    let grid = calculate_grid(Rect { x: 0u64, y: 0u64, width: 100u64, height: 30u64 }, 8u64)
+    assert grid.columns == 4u64
+    assert grid.rows == 2u64
+    assert grid.cards.len() == 8u64
+    assert grid.cards[0].width == 24u64
+    assert grid.cards[0].height == 14u64
+    assert grid.cards[3].x + grid.cards[3].width == 100u64
+}
+
+test "calculate_grid keeps wide screens balanced (9 sessions on 240x60)" {
+    let grid = calculate_grid(Rect { x: 0u64, y: 0u64, width: 240u64, height: 60u64 }, 9u64)
+    assert grid.columns == 3u64
+    assert grid.rows == 3u64
+    assert grid.cards[0].width > grid.cards[0].height
+}
+
+test "calculate_grid prefers complete rows when space is available (6 sessions on 240x60)" {
+    let grid = calculate_grid(Rect { x: 0u64, y: 0u64, width: 240u64, height: 60u64 }, 6u64)
+    assert grid.columns == 3u64
+    assert grid.rows == 2u64
+    assert grid.cards.len() == 6u64
+    assert grid.cards[5].x + grid.cards[5].width == 240u64
+}
+
+test "calculate_grid prefers fewer empty slots when rows cannot be complete" {
+    let grid = calculate_grid(Rect { x: 0u64, y: 0u64, width: 240u64, height: 60u64 }, 7u64)
+    assert grid.columns == 4u64
+    assert grid.rows == 2u64
+    assert grid.cards.len() == 7u64
+}
+
+test "calculate_grid thumbnail width uses as many min-width columns as fit" {
+    let grid = calculate_grid(
+        Rect { x: 0u64, y: 0u64, width: 100u64, height: 30u64 },
+        6u64,
+        .Some(MIN_CARD_WIDTH),
+    )
+    assert grid.columns == 3u64
+    assert grid.rows == 2u64
+    assert grid.cards.len() == 6u64
+    assert grid.cards[0].width >= MIN_CARD_WIDTH
+}
+
+test "calculate_grid always has one column for narrow terminals" {
+    let grid = calculate_grid(Rect { x: 0u64, y: 0u64, width: 20u64, height: 30u64 }, 2u64)
+    assert grid.columns == 1u64
+    assert grid.rows == 2u64
+    assert grid.cards.len() == 2u64
+}
+
+test "calculate_grid custom min card width makes automatic cards larger" {
+    let grid = calculate_grid(
+        Rect { x: 0u64, y: 0u64, width: 100u64, height: 30u64 },
+        6u64,
+        .Some(50u64),
+    )
+    assert grid.columns == 1u64
+    assert grid.cards[0].width == 100u64
+}
+
+test "calculate_grid forced columns override automatic width calculation" {
+    let grid = calculate_grid(
+        Rect { x: 0u64, y: 0u64, width: 100u64, height: 30u64 },
+        6u64,
+        .Some(50u64),
+        .Some(3u64),
+    )
+    assert grid.columns == 3u64
+    assert grid.rows == 2u64
+}
+
+test "calculate_grid returns empty cards array when item count is zero" {
+    let grid = calculate_grid(Rect { x: 0u64, y: 0u64, width: 80u64, height: 24u64 }, 0u64)
+    assert grid.rows == 0u64
+    assert grid.cards.len() == 0u64
+}
+
+test "calculate_grid handles single item filling the whole area" {
+    let grid = calculate_grid(Rect { x: 0u64, y: 0u64, width: 80u64, height: 24u64 }, 1u64)
+    assert grid.columns == 1u64
+    assert grid.rows == 1u64
+    assert grid.cards.len() == 1u64
+    assert grid.cards[0].width == 80u64
+    assert grid.cards[0].height == 24u64
+}

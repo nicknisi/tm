@@ -1,10 +1,20 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
-  "release-type": "node",
+  "release-type": "simple",
   "include-component-in-tag": false,
   "packages": {
     ".": {
-      "package-name": "tm"
+      "package-name": "tm",
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "package.blood"
+        },
+        {
+          "type": "generic",
+          "path": "src/main.blood"
+        }
+      ]
     }
   }
 }

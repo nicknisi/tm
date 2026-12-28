@@ -1,0 +1,46 @@
+namespace tm
+
+test "fuzzy_matches empty query matches anything" {
+    assert fuzzy_matches("anything", "")
+    assert fuzzy_matches("", "")
+}
+
+test "fuzzy_matches simple subsequences" {
+    assert fuzzy_matches("backend-api", "ba")
+    assert fuzzy_matches("database", "ba")
+    assert !fuzzy_matches("frontend", "ba")
+}
+
+test "fuzzy_matches returns false when subsequence not present" {
+    assert !fuzzy_matches("frontend", "xyz")
+    assert !fuzzy_matches("backend", "kab")
+}
+
+test "fuzzy_matches is case insensitive" {
+    assert fuzzy_matches("Backend", "be")
+    assert fuzzy_matches("backend", "BE")
+    assert fuzzy_matches("BACKEND", "be")
+}
+
+test "fuzzy_matches query longer than name returns false" {
+    assert !fuzzy_matches("ab", "abc")
+    assert !fuzzy_matches("", "a")
+}
+
+test "fuzzy_matches exact full match" {
+    assert fuzzy_matches("dev", "dev")
+}
+
+test "fuzzy_matches special characters" {
+    assert fuzzy_matches("docs/api", "da")
+    assert fuzzy_matches("foo-bar.baz", ".b")
+}
+
+test "fuzzy_matches chars must appear in order" {
+    assert !fuzzy_matches("ba", "ab")
+}
+
+test "fuzzy_matches repeated chars consume distinct positions" {
+    assert !fuzzy_matches("a", "aa")
+    assert fuzzy_matches("aXa", "aa")
+}

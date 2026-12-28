@@ -1,0 +1,87 @@
+namespace tm
+
+@derive(Eq, Show)
+priv struct ReleaseEntry {
+    target: str,
+    artifact: str,
+}
+
+priv fn parse_release_matrix(release_yml: str) -> Vec<ReleaseEntry> {
+    let entries: Vec<ReleaseEntry> = []
+    let matrix_block = match release_yml.split(r#"runs-on: ${{ matrix.os }}"#).get_cloned(0u64) {
+        .Some(block) => block,
+        .None => "",
+    }
+    let lines = matrix_block.lines()
+    let pending_target: Option<str> = .None
+    for raw in lines {
+        let line = raw.trim()
+        if line.starts_with("target:") {
+            let val = line[7u64..line.len()].trim()
+            pending_target = .Some(val)
+        } else if line.starts_with("artifact:") {
+            if pending_target is .Some(t) {
+                let val = line[9u64..line.len()].trim()
+                entries.push(ReleaseEntry { target: t.clone(), artifact: val })
+                pending_target = .None
+            }
+        }
+    }
+    entries
+}
+
+priv fn expected_release_entries() -> Vec<ReleaseEntry> {
+    [
+        ReleaseEntry { target: "macos-arm64", artifact: "tm-darwin-arm64" },
+        ReleaseEntry { target: "macos-x64", artifact: "tm-darwin-x86_64" },
+        ReleaseEntry { target: "linux-x64", artifact: "tm-linux-x86_64" },
+        ReleaseEntry { target: "linux-arm64", artifact: "tm-linux-arm64" },
+    ]
+}
+
+test "release matrix covers exactly the expected targets and artifacts" {
+    provide { std.sys.Host } {
+        let release_yml = std.sys.Fs.read_text(".github/workflows/release.yml")?
+        let parsed = parse_release_matrix(release_yml)
+        assert parsed == expected_release_entries()
+    }
+}
+
+test "release matrix ships both arm64 and x86_64 for darwin and linux" {
+    provide { std.sys.Host } {
+        let release_yml = std.sys.Fs.read_text(".github/workflows/release.yml")?
+        let parsed = parse_release_matrix(release_yml)
+        let os_list: [str; 2] = ["darwin", "linux"]
+        for os in os_list {
+            let needle = "-$os-"
+            let arches: Vec<str> = []
+            for entry in parsed {
+                if entry.artifact.contains(needle) {
+                    let parts = entry.artifact.split(needle)
+                    if parts.len() >= 2u64 {
+                        arches.push(parts[1].clone())
+                    }
+                }
+            }
+            arches.sort()
+            let want: Vec<str> = ["arm64", "x86_64"]
+            assert arches == want
+        }
+    }
+}
+
+test "Homebrew formula and attached artifacts stay in sync" {
+    provide { std.sys.Host } {
+        let formula = std.sys.Fs.read_text("Formula/tm.rb")?
+        for entry in expected_release_entries() {
+            assert formula.contains("${entry.artifact}.tar.gz")
+        }
+    }
+}
+
+test "package.blood and VERSION stay in sync" {
+    provide { std.sys.Host } {
+        let manifest = std.sys.Fs.read_text("package.blood")?
+        assert manifest.contains("version: \"$VERSION\"")
+    }
+}

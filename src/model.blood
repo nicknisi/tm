@@ -1,0 +1,234 @@
+namespace tm
+
+pub struct App {
+    pub sessions: Vec<Session>,
+    pub selected_index: u64,
+    pub current_session_name: Option<str>,
+    pub should_quit: bool,
+    pub should_switch: bool,
+    pub should_create: bool,
+    pub should_delete: bool,
+    pub error: Option<str>,
+    pub view_mode: ViewMode,
+    priv search_query: Option<str>,
+}
+
+pub fn App.new(move sessions: Vec<Session>, move current_session_name: Option<str>) -> App {
+    let selected_index: u64 = 0u64
+    if current_session_name is .Some(cur) {
+        for i in 0u64..sessions.len() {
+            if sessions[i].name == cur {
+                selected_index = i
+                break
+            }
+        }
+    }
+    App {
+        sessions: move sessions,
+        selected_index,
+        current_session_name: move current_session_name,
+        should_quit: false,
+        should_switch: false,
+        should_create: false,
+        should_delete: false,
+        error: .None,
+        view_mode: .Grid,
+        search_query: .None,
+    }
+}
+
+pub fn App.visible_sessions(app: App) -> Vec<Session> {
+    match app.search_query {
+        .None => app.sessions.clone(),
+        .Some(query) => {
+            let out: Vec<Session> = []
+            for s in app.sessions {
+                if fuzzy_matches(s.name, query) {
+                    out.push(s.clone())
+                }
+            }
+            out
+        },
+    }
+}
+
+pub fn App.visible_session_count(app: App) -> u64 {
+    match app.search_query {
+        .None => app.sessions.len(),
+        .Some(query) => {
+            let count: u64 = 0u64
+            for s in app.sessions {
+                if fuzzy_matches(s.name, query) {
+                    count += 1u64
+                }
+            }
+            count
+        },
+    }
+}
+
+pub fn App.selected_session(app: App) -> Option<Session> {
+    match app.search_query {
+        .None => app.sessions.get_cloned(app.selected_index),
+        .Some(query) => {
+            let seen: u64 = 0u64
+            for s in app.sessions {
+                if fuzzy_matches(s.name, query) {
+                    if seen == app.selected_index {
+                        return .Some(s.clone())
+                    }
+                    seen += 1u64
+                }
+            }
+            .None
+        },
+    }
+}
+
+pub fn App.start_search(mut app: App) {
+    app.search_query = .Some("")
+    app.selected_index = 0u64
+}
+
+pub fn App.push_search_char(mut app: App, ch: str) {
+    if app.search_query is .Some(q) {
+        let next = q.clone()
+        next.push(ch)
+        app.search_query = .Some(next)
+        app.selected_index = 0u64
+    }
+}
+
+pub fn App.pop_search_char(mut app: App) {
+    if app.search_query is .Some(q) {
+        if q.len() > 0u64 {
+            let new_end = q.floor_char_boundary(q.len() - 1u64)
+            let next = q[0u64..new_end].clone()
+            app.search_query = .Some(next)
+        }
+        app.selected_index = 0u64
+    }
+}
+
+pub fn App.clear_search(mut app: App) {
+    app.search_query = .None
+    app.selected_index = 0u64
+}
+
+pub fn App.is_searching(app: App) -> bool {
+    app.search_query.is_some()
+}
+
+pub fn App.search_text(app: App) -> Option<str> {
+    app.search_query.clone()
+}
+
+/// True when the user has typed a non-empty search query that matches no
+/// session — in that case the UI shows a "Create: {query}" card and Enter
+/// should create the session rather than switch.
+pub fn App.is_create_mode(app: App) -> bool {
+    match app.search_query {
+        .Some(q) => !q.is_empty() && app.visible_session_count() == 0u64,
+        .None => false,
+    }
+}
+
+pub fn App.pending_create_name(app: App) -> Option<str> {
+    if !app.is_create_mode() { return .None }
+    app.search_query.clone()
+}
+
+pub fn App.replace_sessions(mut app: App, move sessions: Vec<Session>) {
+    let selected_name: Option<str> = match app.selected_session() {
+        .Some(s) => .Some(s.name),
+        .None => .None,
+    }
+    app.sessions = move sessions
+
+    let visible_count = app.visible_session_count()
+    if visible_count == 0u64 {
+        app.selected_index = 0u64
+        return
+    }
+
+    if selected_name is .Some(name) {
+        let visible = app.visible_sessions()
+        for i in 0u64..visible.len() {
+            if visible[i].name == name {
+                app.selected_index = i
+                return
+            }
+        }
+    }
+
+    let last = visible_count - 1u64
+    if app.selected_index > last {
+        app.selected_index = last
+    }
+}
+
+pub fn App.move_left(mut app: App) {
+    if app.selected_index > 0u64 {
+        app.selected_index -= 1u64
+    }
+}
+
+pub fn App.move_right(mut app: App) {
+    if app.selected_index + 1u64 < app.visible_session_count() {
+        app.selected_index += 1u64
+    }
+}
+
+pub fn App.move_up(mut app: App, columns: u64) {
+    let cols = if columns < 1u64 { 1u64 } else { columns }
+    if app.selected_index >= cols {
+        app.selected_index -= cols
+    }
+}
+
+pub fn App.move_down(mut app: App, columns: u64) {
+    let cols = if columns < 1u64 { 1u64 } else { columns }
+    let visible_count = app.visible_session_count()
+    if visible_count == 0u64 { return }
+
+    let last_index = visible_count - 1u64
+    let current_row = app.selected_index / cols
+    let last_row = last_index / cols
+    if current_row < last_row {
+        let next = app.selected_index + cols
+        app.selected_index = if next < last_index { next } else { last_index }
+    }
+}
+
+pub fn App.toggle_view_mode(mut app: App) {
+    app.view_mode = match app.view_mode {
+        .Grid => .List,
+        .List => .Grid,
+    }
+}
+
+/// Compare two session lists on render-relevant fields only, so callers can
+/// skip repaints when nothing visible changed. `last_activity` is deliberately
+/// excluded — it ticks on any pane activity even when the captured preview is
+/// identical, and repainting for it would reintroduce needless flicker.
+pub fn sessions_equal(a: [Session], b: [Session]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        let x = a[i]
+        let y = b[i]
+        if x.id != y.id
+            || x.name != y.name
+            || x.attached != y.attached
+            || x.window_count != y.window_count
+            || x.current_window != y.current_window
+            || x.preview_error != y.preview_error
+            || x.preview.len() != y.preview.len()
+        {
+            return false
+        }
+        for j in 0u64..x.preview.len() {
+            if x.preview[j] != y.preview[j] { return false }
+        }
+    }
+    true
+}

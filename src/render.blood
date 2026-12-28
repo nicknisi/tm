@@ -1,0 +1,502 @@
+namespace tm
+
+priv const LIST_PREVIEW_MIN_WIDTH: u64 = 80u64
+
+priv struct BoxChars {
+    tl: str,
+    tr: str,
+    bl: str,
+    br: str,
+    h: str,
+    v: str,
+}
+
+priv fn box_plain() -> BoxChars {
+    BoxChars { tl: "┌", tr: "┐", bl: "└", br: "┘", h: "─", v: "│" }
+}
+
+priv fn box_double() -> BoxChars {
+    BoxChars { tl: "╔", tr: "╗", bl: "╚", br: "╝", h: "═", v: "║" }
+}
+
+priv fn sub_sat_r(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { 0u64 }
+}
+
+priv fn push_repeat(mut out: std.text.Builder, s: str, count: u64) {
+    for _ in 0u64..count {
+        out.push_str(s)
+    }
+}
+
+priv fn push_spaces(mut out: std.text.Builder, count: u64) {
+    for _ in 0u64..count {
+        out.push_byte(' ')
+    }
+}
+
+/// Render the full screen as a single string. Caller is responsible for writing
+/// the result to stdout in one shot to avoid flicker.
+pub fn render(app: App, term_size: TerminalSize, palette: Palette) -> str {
+    let cols = term_size.cols
+    let rows = term_size.rows
+    let out = std.text.Builder.with_capacity(4096u64)
+
+    out.push_str("\x1b[2J\x1b[H")
+
+    let content_area = Rect {
+        x: 0u64,
+        y: 0u64,
+        width: cols,
+        height: sub_sat_r(rows, FOOTER_HEIGHT),
+    }
+
+    if cols < 20u64 || rows < 6u64 {
+        out.push_str(render_centered_message(content_area, "Terminal too small", palette))
+        out.push_str(move_cursor(rows, 1u64))
+        out.push_str(render_footer(app.search_text(), cols, app.view_mode, true, palette))
+        return out.finish()
+    }
+
+    if app.error is .Some(err_msg) {
+        let raw_lines = err_msg.split("\n")
+        let lines: Vec<str> = Vec.with_capacity(raw_lines.len() + 2u64)
+        for line in raw_lines {
+            lines.push("${palette.gray()}$line${palette.reset()}")
+        }
+        lines.push("")
+        lines.push(
+            "${palette.gray()}Press any key to continue · ${palette.reset()}${palette.yellow_bold()}Esc/Ctrl-C${palette.reset()}${palette.gray()} quits${palette.reset()}",
+        )
+        out.push_str(render_centered_lines(content_area, lines, palette))
+    } else if app.sessions.len() == 0u64 && !app.is_create_mode() {
+        out.push_str(render_welcome(content_area, palette))
+    } else if app.is_create_mode() {
+        if app.view_mode is .List {
+            out.push_str(render_list_view(app, content_area, palette))
+        } else {
+            let create_name = app.pending_create_name() ?? ""
+            let grid = calculate_grid(content_area, 1u64)
+            if grid.cards.len() > 0u64 {
+                out.push_str(render_create_card(create_name, grid.cards[0], palette))
+            }
+        }
+    } else if app.visible_session_count() == 0u64 {
+        out.push_str(render_centered_message(content_area, "No matching sessions", palette))
+    } else if app.view_mode is .List {
+        out.push_str(render_list_view(app, content_area, palette))
+    } else {
+        let visible = app.visible_sessions()
+        let grid = calculate_grid(content_area, visible.len())
+        for i in 0u64..grid.cards.len() {
+            if i >= visible.len() { break }
+            let is_current = match app.current_session_name {
+                .Some(cur) => cur == visible[i].name,
+                .None => false,
+            }
+            out.push_str(render_card(
+                visible[i],
+                grid.cards[i],
+                CardState { selected: i == app.selected_index, is_current },
+                palette,
+            ))
+        }
+    }
+
+    out.push_str(move_cursor(rows, 1u64))
+    out.push_str(render_footer(app.search_text(), cols, app.view_mode, app.sessions.len() > 0u64, palette))
+    out.finish()
+}
+
+pub fn render_list_view(app: App, area: Rect, palette: Palette) -> str {
+    let out = std.text.Builder.with_capacity(2048u64)
+    let visible = app.visible_sessions()
+    let selected = app.selected_session()
+    let is_create = app.is_create_mode()
+
+    let show_preview = area.width >= LIST_PREVIEW_MIN_WIDTH
+    let ratio_width = (area.width * 35u64) / 100u64
+    let list_width = if show_preview {
+        if ratio_width < 20u64 { 20u64 } else { ratio_width }
+    } else {
+        area.width
+    }
+    let preview_width = if show_preview { sub_sat_r(area.width, list_width + 1u64) } else { 0u64 }
+
+    let total_items = visible.len() + (if is_create { 1u64 } else { 0u64 })
+    let scroll_offset = calculate_list_scroll_offset(app.selected_index, area.height, total_items)
+
+    for row in 0u64..area.height {
+        let item_index = row + scroll_offset
+        out.push_str(move_cursor(area.y + row + 1u64, area.x + 1u64))
+
+        if is_create && item_index == 0u64 {
+            let create_name = app.pending_create_name() ?? ""
+            let label = "Create: $create_name"
+            let truncated = truncate_visible(label, sub_sat_r(list_width, 3u64))
+            let line = "${palette.cyan_bold()}▸ ${palette.cyan_bold()}$truncated${palette.reset()}"
+            out.push_str(line)
+            let line_len = visible_length(line)
+            if line_len < list_width {
+                push_spaces(mut out, list_width - line_len)
+            }
+        } else if item_index < total_items {
+            let session_idx = if is_create { item_index - 1u64 } else { item_index }
+            if session_idx < visible.len() {
+                let is_item_selected = session_idx == app.selected_index && !is_create
+                let is_current = match app.current_session_name {
+                    .Some(cur) => cur == visible[session_idx].name,
+                    .None => false,
+                }
+                out.push_str(render_list_row(visible[session_idx], list_width, is_item_selected, is_current, palette))
+            }
+        } else {
+            push_spaces(mut out, list_width)
+        }
+
+        if show_preview {
+            out.push_str("${palette.gray()}│${palette.reset()}")
+            let has_preview_session = !is_create && selected.is_some()
+            if has_preview_session && row == 0u64 {
+                if selected is .Some(ps) {
+                    let win = ps.current_window.clone() ?? "unknown"
+                    let title = " ${ps.name} · $win · ${ps.window_count} windows"
+                    let trunc = truncate_visible(title, preview_width)
+                    out.push_str("${palette.cyan()}$trunc${palette.reset()}")
+                    let title_len = visible_length(trunc)
+                    if title_len < preview_width {
+                        push_spaces(mut out, preview_width - title_len)
+                    }
+                }
+            } else if has_preview_session && row == 1u64 {
+                out.push_str(palette.gray())
+                push_repeat(mut out, "─", preview_width)
+                out.push_str(palette.reset())
+            } else if has_preview_session && row >= 2u64 {
+                if selected is .Some(ps) {
+                    let preview_line = row - 2u64
+                    if ps.preview_error.is_some() {
+                        if preview_line == 0u64 {
+                            let msg = " Preview unavailable"
+                            let trunc = truncate_visible(msg, preview_width)
+                            out.push_str("${palette.red()}$trunc${palette.reset()}")
+                            let msg_len = visible_length(trunc)
+                            if msg_len < preview_width {
+                                push_spaces(mut out, preview_width - msg_len)
+                            }
+                        } else {
+                            push_spaces(mut out, preview_width)
+                        }
+                    } else if ps.preview.len() == 0u64 {
+                        if preview_line == 0u64 {
+                            let msg = " No visible content"
+                            let trunc = truncate_visible(msg, preview_width)
+                            out.push_str("${palette.gray()}$trunc${palette.reset()}")
+                            let msg_len = visible_length(trunc)
+                            if msg_len < preview_width {
+                                push_spaces(mut out, preview_width - msg_len)
+                            }
+                        } else {
+                            push_spaces(mut out, preview_width)
+                        }
+                    } else {
+                        let max_preview_lines = sub_sat_r(area.height, 2u64)
+                        let start = sub_sat_r(ps.preview.len(), max_preview_lines)
+                        let idx = start + preview_line
+                        if idx < ps.preview.len() {
+                            let rendered = " ${truncate_ansi(ps.preview[idx], sub_sat_r(preview_width, 1u64))}${palette.reset()}"
+                            out.push_str(rendered)
+                            let rendered_len = visible_length(rendered)
+                            if rendered_len < preview_width {
+                                push_spaces(mut out, preview_width - rendered_len)
+                            }
+                        } else {
+                            push_spaces(mut out, preview_width)
+                        }
+                    }
+                }
+            } else {
+                push_spaces(mut out, preview_width)
+            }
+        }
+    }
+
+    out.finish()
+}
+
+priv fn render_list_row(session: Session, width: u64, selected: bool, is_current: bool, palette: Palette) -> str {
+    let prefix = if selected { "${palette.yellow_bold()}▸ " } else { "  " }
+    let name_color = if selected {
+        palette.yellow_bold()
+    } else if is_current {
+        palette.green_bold()
+    } else {
+        palette.white_bold()
+    }
+    let status_color = if session.attached { palette.green_bold() } else { palette.gray() }
+    let status = if session.attached { "attached" } else { "detached" }
+    let meta = " ${palette.gray()}${session.window_count}w${palette.reset()} $status_color$status${palette.reset()}"
+    let meta_plain = " ${session.window_count}w $status"
+    let meta_visible = meta_plain.len()
+
+    let raw_space = sub_sat_r(width, 2u64 + meta_visible + 1u64)
+    let name_space = if raw_space < 1u64 { 1u64 } else { raw_space }
+    let name = truncate_visible(session.name, name_space)
+    let pad = sub_sat_r(name_space, visible_length(name))
+
+    let out = std.text.Builder.with_capacity(width + 32u64)
+    out.push_str(prefix)
+    out.push_str(name_color)
+    out.push_str(name)
+    out.push_str(palette.reset())
+    push_spaces(mut out, pad)
+    out.push_str(meta)
+    out.finish()
+}
+
+@derive(Copy, Eq, Show)
+pub struct CardState {
+    pub selected: bool,
+    pub is_current: bool,
+}
+
+pub fn render_card(session: Session, rect: Rect, state: CardState, palette: Palette) -> str {
+    if rect.width < 4u64 || rect.height < 3u64 { return "" }
+
+    let selected = state.selected
+    let is_current = state.is_current
+
+    let out = std.text.Builder.with_capacity(rect.width * rect.height)
+    let box = if selected { box_double() } else { box_plain() }
+    let border_color = if selected {
+        palette.yellow_bold()
+    } else if is_current {
+        palette.green()
+    } else {
+        palette.gray()
+    }
+    let title_color = if selected {
+        palette.yellow_bold()
+    } else if is_current {
+        palette.green_bold()
+    } else {
+        palette.white_bold()
+    }
+
+    let inner_width = rect.width - 2u64
+    let title_space = sub_sat_r(inner_width, 2u64)
+    let title = truncate_visible(session.name, sub_sat_r(title_space, 2u64))
+    let title_segment = "${box.h} $title_color$title${palette.reset()}$border_color "
+    let title_visible = visible_length("${box.h} $title ")
+    let remaining_top = sub_sat_r(inner_width, title_visible)
+
+    // Top border with title.
+    out.push_str(move_cursor(rect.y + 1u64, rect.x + 1u64))
+    out.push_str(border_color)
+    out.push_str(box.tl)
+    out.push_str(title_segment)
+    push_repeat(mut out, box.h, remaining_top)
+    out.push_str(box.tr)
+    out.push_str(palette.reset())
+
+    // Side borders + interior content lines.
+    let content_height = rect.height - 2u64
+    let interior_lines = build_interior_lines(session, inner_width, content_height, palette)
+    for row in 0u64..content_height {
+        out.push_str(move_cursor(rect.y + 2u64 + row, rect.x + 1u64))
+        out.push_str(border_color)
+        out.push_str(box.v)
+        out.push_str(palette.reset())
+        let line = if row < interior_lines.len() { interior_lines[row] } else { "" }
+        out.push_str(line)
+        let line_width = visible_length(line)
+        if line_width < inner_width {
+            push_spaces(mut out, inner_width - line_width)
+        }
+        out.push_str(border_color)
+        out.push_str(box.v)
+        out.push_str(palette.reset())
+    }
+
+    // Bottom border with status.
+    out.push_str(move_cursor(rect.y + rect.height, rect.x + 1u64))
+    out.push_str(border_color)
+    out.push_str(box.bl)
+    let status = if session.attached {
+        " ${palette.green_bold()}attached${palette.reset()}$border_color "
+    } else {
+        " ${palette.gray()}detached${palette.reset()}$border_color "
+    }
+    let status_visible: u64 = 10u64 // " attached ".len() == " detached ".len() == 10
+    out.push_str(box.h)
+    out.push_str(status)
+    let remaining_bottom = sub_sat_r(inner_width, 1u64 + status_visible)
+    push_repeat(mut out, box.h, remaining_bottom)
+    out.push_str(box.br)
+    out.push_str(palette.reset())
+
+    out.finish()
+}
+
+pub fn render_create_card(name: str, rect: Rect, palette: Palette) -> str {
+    if rect.width < 4u64 || rect.height < 3u64 { return "" }
+
+    let out = std.text.Builder.with_capacity(rect.width * rect.height)
+    let box = box_double()
+    let border_color = palette.cyan_bold()
+    let title_color = palette.cyan_bold()
+
+    let inner_width = rect.width - 2u64
+    let title_space = sub_sat_r(inner_width, 2u64)
+    let title_text = "Create: $name"
+    let title = truncate_visible(title_text, sub_sat_r(title_space, 2u64))
+    let title_segment = "${box.h} $title_color$title${palette.reset()}$border_color "
+    let title_visible = visible_length("${box.h} $title ")
+    let remaining_top = sub_sat_r(inner_width, title_visible)
+
+    out.push_str(move_cursor(rect.y + 1u64, rect.x + 1u64))
+    out.push_str(border_color)
+    out.push_str(box.tl)
+    out.push_str(title_segment)
+    push_repeat(mut out, box.h, remaining_top)
+    out.push_str(box.tr)
+    out.push_str(palette.reset())
+
+    let content_height = rect.height - 2u64
+    let message = " Press Enter to create session \"$name\""
+    let message_line = truncate_visible(message, inner_width)
+    let lines: Vec<str> = Vec.with_capacity(content_height)
+    lines.push("")
+    lines.push("${palette.gray()}$message_line${palette.reset()}")
+    for _ in lines.len()..content_height {
+        lines.push("")
+    }
+
+    for row in 0u64..content_height {
+        out.push_str(move_cursor(rect.y + 2u64 + row, rect.x + 1u64))
+        out.push_str(border_color)
+        out.push_str(box.v)
+        out.push_str(palette.reset())
+        let line = if row < lines.len() { lines[row] } else { "" }
+        out.push_str(line)
+        let line_width = visible_length(line)
+        if line_width < inner_width {
+            push_spaces(mut out, inner_width - line_width)
+        }
+        out.push_str(border_color)
+        out.push_str(box.v)
+        out.push_str(palette.reset())
+    }
+
+    out.push_str(move_cursor(rect.y + rect.height, rect.x + 1u64))
+    out.push_str(border_color)
+    out.push_str(box.bl)
+    push_repeat(mut out, box.h, inner_width)
+    out.push_str(box.br)
+    out.push_str(palette.reset())
+
+    out.finish()
+}
+
+priv fn build_interior_lines(session: Session, inner_width: u64, content_height: u64, palette: Palette) -> Vec<str> {
+    let lines: Vec<str> = Vec.with_capacity(content_height)
+    let preview_width = sub_sat_r(inner_width, 2u64)
+
+    // First line: window info.
+    let window_name = session.current_window.clone() ?? "unknown"
+    let info = "$window_name · ${session.window_count} windows"
+    lines.push(" ${palette.cyan()}${truncate_visible(info, preview_width)}${palette.reset()}")
+    // Spacer line.
+    lines.push("")
+
+    let preview_height = sub_sat_r(content_height, lines.len())
+
+    if session.preview_error.is_some() {
+        lines.push(" ${palette.red()}${truncate_visible("Preview unavailable", preview_width)}${palette.reset()}")
+    } else if session.preview.len() == 0u64 {
+        lines.push(" ${palette.gray()}${truncate_visible("No visible content", preview_width)}${palette.reset()}")
+    } else {
+        let start = sub_sat_r(session.preview.len(), preview_height)
+        for i in start..session.preview.len() {
+            lines.push(" ${truncate_ansi(session.preview[i], preview_width)}${palette.reset()}")
+        }
+    }
+
+    for _ in lines.len()..content_height {
+        lines.push("")
+    }
+    if lines.len() > content_height {
+        lines.slice(0u64, content_height)
+    } else {
+        lines
+    }
+}
+
+pub fn render_footer(
+    search_text: Option<str>,
+    cols: u64,
+    view_mode: ViewMode = .Grid,
+    has_sessions: bool = true,
+    palette: Palette = Palette.plain(),
+) -> str {
+    let out = std.text.Builder.with_capacity(256u64)
+    let mode_label = match view_mode {
+        .Grid => "list",
+        .List => "grid",
+    }
+    if search_text is .Some(q) {
+        out.push_str("${palette.cyan()}Search: $q${palette.reset()}")
+        out.push_str("${palette.gray()} · ${palette.reset()}")
+        out.push_str("${palette.yellow_bold()}↑↓←→/C-hjkl${palette.reset()}${palette.gray()} move · ${palette.reset()}")
+        out.push_str("${palette.yellow_bold()}Enter${palette.reset()}${palette.gray()} switch/create · ${palette.reset()}")
+        out.push_str("${palette.yellow_bold()}Ctrl-D${palette.reset()}${palette.gray()} kill · ${palette.reset()}")
+        out.push_str("${palette.yellow_bold()}Tab${palette.reset()}${palette.gray()} $mode_label · ${palette.reset()}")
+        out.push_str("${palette.yellow_bold()}Esc${palette.reset()}${palette.gray()} clear${palette.reset()}")
+    } else if !has_sessions {
+        out.push_str("${palette.gray()}type a name to create · ${palette.reset()}")
+        out.push_str("${palette.yellow_bold()}Esc/Ctrl-C${palette.reset()}${palette.gray()} quit${palette.reset()}")
+    } else {
+        out.push_str("${palette.gray()}type to filter · ${palette.reset()}")
+        out.push_str("${palette.yellow_bold()}↑↓←→/C-hjkl${palette.reset()}${palette.gray()} move · ${palette.reset()}")
+        out.push_str("${palette.yellow_bold()}Enter${palette.reset()}${palette.gray()} switch · ${palette.reset()}")
+        out.push_str("${palette.yellow_bold()}Ctrl-D${palette.reset()}${palette.gray()} kill · ${palette.reset()}")
+        out.push_str("${palette.yellow_bold()}Tab${palette.reset()}${palette.gray()} $mode_label · ${palette.reset()}")
+        out.push_str("${palette.yellow_bold()}Esc/Ctrl-C${palette.reset()}${palette.gray()} quit${palette.reset()}")
+    }
+    truncate_ansi(out.finish(), cols)
+}
+
+priv fn render_centered_lines(area: Rect, lines: [str], palette: Palette) -> str {
+    let out = std.text.Builder.with_capacity(512u64)
+    let start_row = area.y + sub_sat_r(area.height, lines.len()) / 2u64
+    for i in 0u64..lines.len() {
+        let truncated = truncate_ansi(lines[i], area.width)
+        let len = visible_length(truncated)
+        let start_col = area.x + sub_sat_r(area.width, len) / 2u64
+        out.push_str(move_cursor(start_row + i + 1u64, start_col + 1u64))
+        out.push_str(truncated)
+        out.push_str(palette.reset())
+    }
+    out.finish()
+}
+
+priv fn render_centered_message(area: Rect, message: str, palette: Palette) -> str {
+    let raw_lines = message.split("\n")
+    let lines: Vec<str> = Vec.with_capacity(raw_lines.len())
+    for line in raw_lines {
+        lines.push("${palette.gray()}$line${palette.reset()}")
+    }
+    render_centered_lines(area, lines, palette)
+}
+
+pub fn render_welcome(area: Rect, palette: Palette) -> str {
+    let lines: Vec<str> = [
+        "${palette.cyan_bold()}tm${palette.reset()}",
+        "",
+        "${palette.gray()}No sessions running.${palette.reset()}",
+        "",
+        "${palette.gray()}Type a name and press ${palette.reset()}${palette.yellow_bold()}Enter${palette.reset()}",
+        "${palette.gray()}to create your first session.${palette.reset()}",
+    ]
+    render_centered_lines(area, lines, palette)
+}

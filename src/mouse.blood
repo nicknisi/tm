@@ -1,0 +1,62 @@
+namespace tm
+
+/// Return true if the buffer looks like an SGR mouse event prefix (`ESC [ <`).
+pub fn is_mouse_sequence(data: [u8]) -> bool {
+    data.len() >= 3u64 && data[0] == 0x1bu8 && data[1] == 0x5bu8 && data[2] == 0x3cu8
+}
+
+/// Parse a single SGR mouse event from the given bytes:
+/// `\x1b[<button;x;yM` (press/move) or `\x1b[<button;x;ym` (release).
+pub fn parse_mouse_event(data: [u8]) -> Option<MouseEvent> {
+    if data.len() < 6u64 { return .None }
+    if data[0] != 0x1bu8 || data[1] != 0x5bu8 || data[2] != 0x3cu8 { return .None }
+
+    let end: Option<u64> = .None
+    let is_release = false
+    for i in 3u64..data.len() {
+        let b = data[i]
+        if b == 0x4du8 {
+            end = .Some(i)
+            break
+        }
+        if b == 0x6du8 {
+            end = .Some(i)
+            is_release = true
+            break
+        }
+    }
+    let .Some(end_idx) = end else { return .None }
+
+    let payload = try { std.text.from_utf8_slice(data[3u64..end_idx])? } catch { std.Malformed { .. } => return .None }
+    let parts = payload.split(";")
+    if parts.len() != 3u64 { return .None }
+
+    let code = try { std.num.parse_u64(parts[0])? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    let x = try { std.num.parse_u64(parts[1])? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    let y = try { std.num.parse_u64(parts[2])? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+
+    let is_motion = (code & 0x20u64) != 0u64
+    let is_wheel = (code & 0x40u64) != 0u64
+    let button_bits = code & 0x03u64
+
+    let button: MouseButton = if is_wheel {
+        if button_bits == 0u64 { .ScrollUp } else { .ScrollDown }
+    } else {
+        match button_bits {
+            0u64 => .Left,
+            1u64 => .Middle,
+            2u64 => .Right,
+            _ => .Other,
+        }
+    }
+
+    let kind: MouseKind = if is_motion {
+        .Move
+    } else if is_release {
+        .Release
+    } else {
+        .Press
+    }
+
+    .Some(MouseEvent { button, x, y, kind })
+}

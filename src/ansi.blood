@@ -1,0 +1,129 @@
+namespace tm
+
+priv fn is_csi_param(b: u8) -> bool {
+    (b >= 0x30u8 && b <= 0x39u8) || b == 0x3bu8 || b == 0x3au8
+}
+
+priv fn is_csi_final(b: u8) -> bool {
+    b >= 0x40u8 && b <= 0x7eu8
+}
+
+pub fn strip_ansi(value: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(value.len())
+    let n = value.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = value.byte(i)
+        if b == 0x1bu8 && i + 1u64 < n && value.byte(i + 1u64) == 0x5bu8 {
+            let j = i + 2u64
+            while j < n && is_csi_param(value.byte(j)) {
+                j += 1u64
+            }
+            if j < n && is_csi_final(value.byte(j)) {
+                i = j + 1u64
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn char_width(cp: u32) -> u64 {
+    if cp < 0x20u32 || cp == 0x7fu32 { return 0u64 }
+    // Zero-width joiners, variation selectors.
+    if cp == 0xfe0fu32
+        || (cp >= 0x200du32 && cp <= 0x200fu32)
+        || (cp >= 0xfe00u32 && cp <= 0xfe0eu32)
+    {
+        return 0u64
+    }
+    // Wide: CJK, emoji, fullwidth forms.
+    if (cp >= 0x1100u32 && cp <= 0x115fu32)
+        || (cp >= 0x2e80u32 && cp <= 0xa4cfu32 && cp != 0x303fu32)
+        || (cp >= 0xac00u32 && cp <= 0xd7a3u32)
+        || (cp >= 0xf900u32 && cp <= 0xfaffu32)
+        || (cp >= 0xfe10u32 && cp <= 0xfe6fu32)
+        || (cp >= 0xff01u32 && cp <= 0xff60u32)
+        || (cp >= 0xffe0u32 && cp <= 0xffe6u32)
+        || (cp >= 0x1f000u32 && cp <= 0x1fbffu32)
+        || (cp >= 0x20000u32 && cp <= 0x3ffffu32)
+        || (cp >= 0xe0100u32 && cp <= 0xe01efu32)
+    {
+        return 2u64
+    }
+    1u64
+}
+
+pub fn visible_length(value: str) -> u64 {
+    let stripped = strip_ansi(value)
+    let width: u64 = 0u64
+    for ch in stripped.chars() {
+        width += char_width(ch)
+    }
+    width
+}
+
+/// Truncate a string to `max_width` visible terminal columns, preserving ANSI
+/// escape sequences. Accounts for wide characters (emoji, CJK).
+pub fn truncate_ansi(value: str, max_width: u64) -> str {
+    if max_width == 0u64 { return "" }
+
+    let out = std.text.Builder.with_capacity(value.len())
+    let visible: u64 = 0u64
+    let n = value.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = value.byte(i)
+        if b == 0x1bu8 && i + 1u64 < n && value.byte(i + 1u64) == 0x5bu8 {
+            out.push_byte(0x1bu8)
+            out.push_byte(0x5bu8)
+            i += 2u64
+            while i < n {
+                let next = value.byte(i)
+                // Escape sequence bytes are ASCII; guard push_byte's precondition just in case.
+                if next < 0x80u8 {
+                    out.push_byte(next)
+                    i += 1u64
+                    if is_csi_final(next) { break }
+                } else {
+                    let d = std.text.decode_char(value, i)
+                    out.push_str(value[i..i + d.len])
+                    i += d.len
+                }
+            }
+            continue
+        }
+
+        let d = std.text.decode_char(value, i)
+        let w = char_width(d.c)
+        if visible + w > max_width { break }
+        out.push_str(value[i..i + d.len])
+        i += d.len
+        visible += w
+    }
+
+    out.finish()
+}
+
+pub fn truncate_visible(value: str, max_width: u64) -> str {
+    if max_width == 0u64 { return "" }
+    let out = std.text.Builder.with_capacity(value.len())
+    let visible: u64 = 0u64
+    let n = value.len()
+    let i: u64 = 0u64
+    while i < n {
+        let d = std.text.decode_char(value, i)
+        let w = char_width(d.c)
+        if visible + w > max_width { break }
+        out.push_str(value[i..i + d.len])
+        i += d.len
+        visible += w
+    }
+    out.finish()
+}
+
+pub fn move_cursor(row: u64, col: u64) -> str {
+    "\x1b[${row};${col}H"
+}
