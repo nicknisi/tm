@@ -1,0 +1,85 @@
+namespace tm
+
+test "strip_ansi removes SGR sequences" {
+    assert strip_ansi("\x1b[31mred\x1b[0m plain") == "red plain"
+}
+
+test "strip_ansi removes 256-color and truecolor sequences" {
+    assert strip_ansi("\x1b[38;5;196mred256\x1b[0m") == "red256"
+    assert strip_ansi("\x1b[38;2;255;0;0mtruecolor\x1b[0m") == "truecolor"
+}
+
+test "strip_ansi leaves plain text untouched" {
+    assert strip_ansi("plain text") == "plain text"
+}
+
+test "strip_ansi handles empty input" {
+    assert strip_ansi("") == ""
+}
+
+test "strip_ansi does not leave orphan ESC bytes" {
+    let result = strip_ansi("\x1b[31mred\x1b[0m")
+    assert result == "red"
+    assert result.len() == 3u64
+}
+
+test "visible_length counts only visible characters" {
+    assert visible_length("\x1b[31mred\x1b[0m plain") == 9u64
+}
+
+test "visible_length returns 0 for ANSI-only string" {
+    assert visible_length("\x1b[31m\x1b[0m") == 0u64
+}
+
+test "visible_length counts emoji as 2 columns" {
+    assert visible_length("🔒 lock") == 7u64
+    assert visible_length("😺") == 2u64
+}
+
+test "visible_length counts plain ASCII as 1 column each" {
+    assert visible_length("hello") == 5u64
+}
+
+test "visible_length handles emoji with ANSI codes" {
+    assert visible_length("\x1b[32m🔒\x1b[0m lock") == 7u64
+}
+
+test "truncate_ansi preserves SGR sequences and counts only visible chars" {
+    assert truncate_ansi("\x1b[31mred\x1b[0m plain", 5u64) == "\x1b[31mred\x1b[0m p"
+}
+
+test "truncate_ansi returns empty string for max_width=0" {
+    assert truncate_ansi("hello", 0u64) == ""
+}
+
+test "truncate_ansi returns full string when shorter than max_width" {
+    assert truncate_ansi("hi", 10u64) == "hi"
+}
+
+test "truncate_ansi handles 256-color sequences" {
+    assert truncate_ansi("\x1b[38;5;196mabcdef", 3u64) == "\x1b[38;5;196mabc"
+}
+
+test "truncate_ansi handles truecolor sequences" {
+    assert truncate_ansi("\x1b[38;2;255;0;0mabcdef", 3u64) == "\x1b[38;2;255;0;0mabc"
+}
+
+test "truncate_ansi handles nested styles" {
+    let input = "\x1b[1m\x1b[31mbold-red\x1b[0m tail"
+    assert truncate_ansi(input, 4u64) == "\x1b[1m\x1b[31mbold"
+}
+
+test "truncate_ansi handles empty string" {
+    assert truncate_ansi("", 10u64) == ""
+}
+
+test "truncate_ansi truncates emoji at correct column boundary" {
+    assert truncate_ansi("🔒ab", 3u64) == "🔒a"
+    assert truncate_ansi("🔒ab", 2u64) == "🔒"
+    assert truncate_ansi("🔒ab", 1u64) == ""
+}
+
+test "truncate_ansi does not split wide character across boundary" {
+    assert truncate_ansi("a🔒b", 2u64) == "a"
+    assert truncate_ansi("a🔒b", 3u64) == "a🔒"
+}

@@ -10,48 +10,55 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BUN_VERSION: '1.3.13'
+  BLOOD_VERSION: '0.0.25'
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "${BLOOD_VERSION}"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood check
+
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - run: bun install --frozen-lockfile
-      - run: bun run lint
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "${BLOOD_VERSION}"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood lint
 
-  format:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - run: bun install --frozen-lockfile
-      - run: bun run format:check
-
-  typecheck:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - run: bun install --frozen-lockfile
-      - run: bun run typecheck
+      - name: Ensure Clang is installed
+        run: command -v clang >/dev/null || (sudo apt-get update && sudo apt-get install -y clang)
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "${BLOOD_VERSION}"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood test
 
   compile:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - run: bun install --frozen-lockfile
-      - run: bun run build
+      - name: Ensure Clang is installed
+        run: command -v clang >/dev/null || (sudo apt-get update && sudo apt-get install -y clang)
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "${BLOOD_VERSION}"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build release binary
+        env:
+          BLOOD_CPU: generic
+        run: |
+          mkdir -p dist
+          blood build --release -o dist/tm
+          ./dist/tm --version

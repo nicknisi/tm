@@ -1,0 +1,262 @@
+namespace tm
+
+priv const SESSION_FORMAT: str =
+    "#{session_id}:#{session_name}:#{session_attached}:#{session_windows}:#{session_created}:#{session_activity}"
+priv const FIELD_SEPARATOR: str = ":"
+priv const LEGACY_FIELD_SEPARATOR: str = "\x1f"
+
+@derive(Eq, Show)
+pub struct TmuxError {
+    pub message: str,
+}
+
+priv fn exit_ok(status: std.sys.Exit) -> bool {
+    match status {
+        std.sys.Exit.Code { code } => code == 0u8,
+        _ => false,
+    }
+}
+
+priv fn run_tmux(args: [str]) -> std.sys.Output needs { std.sys.Process } fails { TmuxError } {
+    let cmd = std.sys.command("tmux")
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            let label = if path.is_empty() { "tmux" } else { path }
+            fail TmuxError { message: "failed to run $label: ${kind.message()}" }
+        },
+    }
+}
+
+priv fn split_n(s: str, sep: str, n: u64) -> Vec<str> {
+    let parts: Vec<str> = []
+    if n == 0u64 { return parts }
+    let start: u64 = 0u64
+    let sep_len = sep.len()
+    for _ in 0u64..(n - 1u64) {
+        let found: Option<u64> = try {
+            .Some(s.find_from(sep, start)?)
+        } catch {
+            NotFound { .. } => .None,
+        }
+        let .Some(idx) = found else { break }
+        parts.push(s[start..idx].clone())
+        start = idx + sep_len
+    }
+    parts.push(s[start..s.len()].clone())
+    parts
+}
+
+priv fn parse_u64_or_zero(s: str) -> u64 {
+    try {
+        std.num.parse_u64(s.trim())?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => 0u64,
+    }
+}
+
+pub fn parse_sessions(output: str) -> Vec<Session> {
+    let sessions: Vec<Session> = []
+    for line in output.split("\n") {
+        if line.is_empty() { continue }
+
+        let separator = if line.contains(FIELD_SEPARATOR) {
+            FIELD_SEPARATOR
+        } else {
+            LEGACY_FIELD_SEPARATOR
+        }
+        let parts = split_n(line, separator, 6u64)
+        if parts.len() < 2u64 { continue }
+
+        let id = parts[0].clone()
+        let name = parts[1].clone()
+        if name.is_empty() { continue }
+
+        let attached = parts.len() > 2u64 && parts[2] != "0"
+        let window_count = if parts.len() > 3u64 { parse_u64_or_zero(parts[3]) } else { 0u64 }
+        let last_activity: Option<str> = if parts.len() > 5u64 && !parts[5].is_empty() {
+            .Some(parts[5].clone())
+        } else {
+            .None
+        }
+
+        sessions.push(Session {
+            id,
+            name,
+            attached,
+            window_count,
+            current_window: .None,
+            last_activity,
+            preview: [],
+            preview_error: .None,
+        })
+    }
+    sessions
+}
+
+priv fn is_ws_byte(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == 0x0bu8 || b == 0x0cu8
+}
+
+priv fn trim_trailing_ws(line: str) -> str {
+    let end = line.len()
+    while end > 0u64 && is_ws_byte(line.byte(end - 1u64)) {
+        end -= 1u64
+    }
+    line[0u64..end].clone()
+}
+
+pub fn trim_preview(output: str, max_lines: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    for raw in output.split("\n") {
+        lines.push(trim_trailing_ws(raw))
+    }
+    let end = lines.len()
+    while end > 0u64 && lines[end - 1u64].is_empty() {
+        end -= 1u64
+    }
+    let start = if end > max_lines { end - max_lines } else { 0u64 }
+    lines.slice(start, end)
+}
+
+/// True when tmux stderr means "the server just isn't running" — an expected
+/// state (tmux kills its server when the last session ends), not a failure.
+/// tmux does not localize messages; these are the two variants across versions.
+pub fn is_no_server_error(stderr: str) -> bool {
+    stderr.contains("no server running") || stderr.contains("error connecting to")
+}
+
+pub fn list_sessions(current_session_id: Option<str>) -> Vec<Session> needs { std.sys.Process } fails { TmuxError } {
+    let result = run_tmux(["list-sessions", "-F", SESSION_FORMAT])?
+    if !exit_ok(result.status) {
+        if is_no_server_error(result.stderr) { return [] }
+        fail TmuxError { message: tmux_error("tmux list-sessions failed", result.stderr) }
+    }
+
+    let sessions = parse_sessions(result.stdout)
+    if sessions.len() == 0u64 && !result.stdout.trim().is_empty() {
+        fail TmuxError { message: "tmux list-sessions returned output in an unexpected format" }
+    }
+
+    for i in 0u64..sessions.len() {
+        let sid = sessions[i].id.clone()
+        sessions[i].current_window = current_window_name(sid)
+        let is_current = match current_session_id {
+            .Some(cur) => cur == sid,
+            .None => false,
+        }
+        if is_current {
+            sessions[i].preview = []
+            sessions[i].preview_error = .Some("Current session preview disabled")
+            continue
+        }
+
+        try {
+            let preview = capture_pane(sid, 200u64)?
+            sessions[i].preview = move preview
+            sessions[i].preview_error = .None
+        } catch {
+            TmuxError { message } => {
+                sessions[i].preview = []
+                sessions[i].preview_error = .Some(message)
+            },
+        }
+    }
+
+    sessions
+}
+
+pub fn capture_pane(session_target: str, max_lines: u64) -> Vec<str> needs { std.sys.Process } fails { TmuxError } {
+    let target = "$session_target:"
+    let result = run_tmux(["capture-pane", "-e", "-p", "-t", target])?
+    if !exit_ok(result.status) {
+        fail TmuxError { message: tmux_error("tmux capture-pane failed", result.stderr) }
+    }
+    trim_preview(result.stdout, max_lines)
+}
+
+pub fn current_session_name() -> Option<str> needs { std.sys.Process } {
+    let result = try { run_tmux(["display-message", "-p", "#S"])? } catch { TmuxError { .. } => return .None }
+    if !exit_ok(result.status) { return .None }
+    let name = result.stdout.trim()
+    if name.is_empty() { .None } else { .Some(name) }
+}
+
+pub fn current_session_id() -> Option<str> needs { std.sys.Process } {
+    let result = try { run_tmux(["display-message", "-p", "#{session_id}"])? } catch { TmuxError { .. } => return .None }
+    if !exit_ok(result.status) { return .None }
+    let id = result.stdout.trim()
+    if id.is_empty() { .None } else { .Some(id) }
+}
+
+pub fn current_window_name(session_target: str) -> Option<str> needs { std.sys.Process } {
+    let target = "$session_target:"
+    let result = try { run_tmux(["display-message", "-p", "-t", target, "#W"])? } catch { TmuxError { .. } => return .None }
+    if !exit_ok(result.status) { return .None }
+    let name = result.stdout.trim()
+    if name.is_empty() { .None } else { .Some(name) }
+}
+
+pub fn switch_client(session_target: str) needs { std.sys.Process } fails { TmuxError } {
+    let result = run_tmux(["switch-client", "-t", session_target.clone()])?
+    if !exit_ok(result.status) {
+        fail TmuxError { message: tmux_error("tmux switch-client failed for '$session_target'", result.stderr) }
+    }
+}
+
+pub fn new_session(name: str) needs { std.sys.Process } fails { TmuxError } {
+    let result = run_tmux(["new-session", "-d", "-s", name.clone()])?
+    if !exit_ok(result.status) {
+        fail TmuxError { message: tmux_error("tmux new-session failed for '$name'", result.stderr) }
+    }
+}
+
+priv fn str_bytes(s: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    b.push_str(s)
+    b
+}
+
+pub fn attach_session(target: str) needs { std.sys.Process } fails { TmuxError } {
+    // attach-session must take over the controlling terminal with inherited tty fds.
+    let argv: Vec<std.bytes.Bytes> = [
+        str_bytes("tmux"),
+        str_bytes("attach-session"),
+        str_bytes("-t"),
+        str_bytes(target),
+    ]
+    let cmd = std.sys.RawCommand.new(move argv)
+    let opts = std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+    }
+    let status = try {
+        std.sys.run_raw_inherit(cmd, opts)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            fail TmuxError { message: "tmux attach-session failed for '$target': ${kind.message()}" }
+        },
+    }
+    if !exit_ok(status) {
+        fail TmuxError { message: "tmux attach-session failed for '$target'" }
+    }
+}
+
+pub fn kill_session(target: str) needs { std.sys.Process } fails { TmuxError } {
+    let result = run_tmux(["kill-session", "-t", target.clone()])?
+    if !exit_ok(result.status) {
+        fail TmuxError { message: tmux_error("tmux kill-session failed for '$target'", result.stderr) }
+    }
+}
+
+priv fn tmux_error(message: str, stderr: str) -> str {
+    let trimmed = stderr.trim()
+    if trimmed.is_empty() { message.clone() } else { "$message: $trimmed" }
+}

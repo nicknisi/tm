@@ -1,0 +1,239 @@
+namespace tm
+
+pub fn parse_key_event(data: [u8]) -> KeyEvent {
+    if data.len() == 0u64 { return .Unknown }
+
+    let first = data[0]
+
+    // Escape sequence (arrows, etc.)
+    if first == 0x1bu8 {
+        if data.len() == 1u64 { return .Escape }
+        if data.len() >= 3u64 && data[1] == 0x5bu8 {
+            return match data[2] {
+                0x41u8 => .Arrow(.Up),
+                0x42u8 => .Arrow(.Down),
+                0x43u8 => .Arrow(.Right),
+                0x44u8 => .Arrow(.Left),
+                _ => .Unknown,
+            }
+        }
+        return .Escape
+    }
+
+    // Enter (CR only — 0x0A/LF is Ctrl-J, handled below)
+    if first == 0x0du8 { return .Enter }
+    // Backspace (DEL only — 0x08/BS is Ctrl-H, handled below)
+    if first == 0x7fu8 { return .Backspace }
+    if first == 0x09u8 { return .Tab }
+
+    // Control characters (Ctrl-A..Ctrl-Z except CR/Tab handled above)
+    if first >= 0x01u8 && first <= 0x1au8 {
+        return .Ctrl(first + 0x60u8)
+    }
+
+    // Printable ASCII
+    if first >= 0x20u8 && first <= 0x7eu8 {
+        return .Char(std.text.from_scalar(first.to_u32()))
+    }
+
+    // UTF-8 multi-byte
+    if first >= 0xc0u8 {
+        return .Char(std.text.from_utf8_lossy(data))
+    }
+
+    .Unknown
+}
+
+/// Apply a key event to the app state. `columns` is the current grid column count
+/// used for arrow-key clamping on row edges.
+pub fn handle_key(mut app: App, key: KeyEvent, columns: u64) {
+    // Ctrl-C always quits.
+    if key is .Ctrl(ch) && ch == 'c' {
+        app.should_quit = true
+        return
+    }
+    // An on-screen error: Esc quits, any other key dismisses it (consumed).
+    if app.error.is_some() {
+        if key is .Escape {
+            app.should_quit = true
+            return
+        }
+        app.error = .None
+        return
+    }
+    // Ctrl-D deletes the selected session (handled by main loop).
+    if key is .Ctrl(ch) && ch == 'd' {
+        if app.selected_session().is_some() {
+            app.should_delete = true
+        }
+        return
+    }
+
+    if key is .Tab {
+        app.toggle_view_mode()
+        return
+    }
+
+    // Ctrl+HJKL navigation (vim-style).
+    if key is .Ctrl(ch) {
+        match ch {
+            'h' => { move_left_clamped(mut app, columns); return },
+            'j' => { app.move_down(columns); return },
+            'k' => { app.move_up(columns); return },
+            'l' => { move_right_clamped(mut app, columns); return },
+            _ => {},
+        }
+    }
+
+    if app.is_searching() {
+        handle_search_key(mut app, key, columns)
+        return
+    }
+
+    match key {
+        .Escape => app.should_quit = true,
+        .Enter => {
+            if app.is_create_mode() {
+                app.should_create = true
+            } else {
+                app.should_switch = true
+            }
+        },
+        .Arrow(dir) => match dir {
+            .Left => move_left_clamped(mut app, columns),
+            .Right => move_right_clamped(mut app, columns),
+            .Up => app.move_up(columns),
+            .Down => app.move_down(columns),
+        },
+        .Char(ch) => push_filter_char(mut app, ch),
+        _ => {},
+    }
+}
+
+priv fn handle_search_key(mut app: App, key: KeyEvent, columns: u64) {
+    if key is .Ctrl(ch) {
+        match ch {
+            'h' => { move_left_clamped(mut app, columns); return },
+            'j' => { app.move_down(columns); return },
+            'k' => { app.move_up(columns); return },
+            'l' => { move_right_clamped(mut app, columns); return },
+            _ => {},
+        }
+    }
+
+    match key {
+        .Escape => {
+            let empty = match app.search_text() {
+                .Some(s) => s.is_empty(),
+                .None => true,
+            }
+            if empty {
+                app.should_quit = true
+            } else {
+                app.clear_search()
+            }
+        },
+        .Enter => {
+            if app.is_create_mode() {
+                app.should_create = true
+            } else {
+                app.should_switch = true
+            }
+        },
+        .Backspace => app.pop_search_char(),
+        .Arrow(dir) => match dir {
+            .Left => move_left_clamped(mut app, columns),
+            .Right => move_right_clamped(mut app, columns),
+            .Up => app.move_up(columns),
+            .Down => app.move_down(columns),
+        },
+        .Char(ch) => push_filter_char(mut app, ch),
+        _ => {},
+    }
+}
+
+priv fn push_filter_char(mut app: App, ch: str) {
+    if !app.is_searching() {
+        app.start_search()
+    }
+    app.push_search_char(ch)
+}
+
+/// Hit-test a left-click against the grid cards. On hit, set selection and
+/// trigger switch. Other buttons/events are ignored.
+///
+/// Coordinates from `parse_mouse_event` are 1-based (terminal convention).
+/// Grid `Rect` coordinates are 0-based (the renderer offsets +1 internally).
+pub fn handle_mouse(mut app: App, mouse: MouseEvent, cards: [Rect]) {
+    if !(mouse.button is .Left) || !(mouse.kind is .Press) { return }
+    if mouse.x == 0u64 || mouse.y == 0u64 { return }
+
+    let x = mouse.x - 1u64
+    let y = mouse.y - 1u64
+
+    for i in 0u64..cards.len() {
+        if rect_contains(cards[i], x, y) {
+            app.selected_index = i
+            app.should_switch = true
+            return
+        }
+    }
+}
+
+pub fn handle_list_mouse(mut app: App, mouse: MouseEvent, content_area: Rect) {
+    if !(mouse.button is .Left) || !(mouse.kind is .Press) { return }
+    if mouse.y == 0u64 { return }
+
+    let y = mouse.y - 1u64
+    if y < content_area.y { return }
+
+    let visible_count = app.visible_session_count()
+    let is_create = app.is_create_mode()
+    let total_items = visible_count + (if is_create { 1u64 } else { 0u64 })
+    let scroll_offset = calculate_list_scroll_offset(app.selected_index, content_area.height, total_items)
+    let item_index = (y - content_area.y) + scroll_offset
+
+    if is_create && item_index == 0u64 {
+        app.should_create = true
+        return
+    }
+
+    if is_create {
+        let session_idx = item_index - 1u64
+        if session_idx < visible_count {
+            app.selected_index = session_idx
+            app.should_switch = true
+        }
+    } else if item_index < visible_count {
+        app.selected_index = item_index
+        app.should_switch = true
+    }
+}
+
+pub fn calculate_list_scroll_offset(selected_index: u64, view_height: u64, total_items: u64) -> u64 {
+    if total_items <= view_height { return 0u64 }
+    let half = view_height / 2u64
+    if selected_index <= half { return 0u64 }
+    if selected_index >= total_items - half {
+        return total_items - view_height
+    }
+    selected_index - half
+}
+
+priv fn rect_contains(rect: Rect, x: u64, y: u64) -> bool {
+    x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
+}
+
+priv fn move_left_clamped(mut app: App, columns: u64) {
+    let cols = if columns < 1u64 { 1u64 } else { columns }
+    if app.selected_index % cols != 0u64 {
+        app.move_left()
+    }
+}
+
+priv fn move_right_clamped(mut app: App, columns: u64) {
+    let cols = if columns < 1u64 { 1u64 } else { columns }
+    if app.selected_index % cols != cols - 1u64 {
+        app.move_right()
+    }
+}

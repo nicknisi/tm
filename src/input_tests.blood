@@ -1,0 +1,227 @@
+namespace tm
+
+priv fn input_session(name: str) -> Session {
+    Session {
+        id: "$$$name",
+        name: name.clone(),
+        attached: false,
+        window_count: 1u64,
+        current_window: .None,
+        last_activity: .None,
+        preview: [],
+        preview_error: .None,
+    }
+}
+
+test "handle_key Ctrl-D sets should_delete when a session is selected" {
+    let app = App.new([input_session("one"), input_session("two")], .None)
+    handle_key(mut app, .Ctrl('d'), 2u64)
+    assert app.should_delete
+    assert !app.should_quit
+}
+
+test "handle_key Ctrl-D does nothing when no session is selected" {
+    let app = App.new([], .None)
+    handle_key(mut app, .Ctrl('d'), 1u64)
+    assert !app.should_delete
+}
+
+test "handle_key Ctrl-C always quits" {
+    let app = App.new([input_session("one")], .None)
+    handle_key(mut app, .Ctrl('c'), 1u64)
+    assert app.should_quit
+    assert !app.should_delete
+}
+
+test "handle_key Enter in create mode sets should_create, not should_switch" {
+    let app = App.new([input_session("backend")], .None)
+    app.start_search()
+    app.push_search_char("z")
+    assert app.is_create_mode()
+
+    handle_key(mut app, .Enter, 1u64)
+
+    assert app.should_create
+    assert !app.should_switch
+}
+
+test "handle_key Enter on matching session sets should_switch" {
+    let app = App.new([input_session("backend")], .None)
+    app.start_search()
+    app.push_search_char("b")
+
+    handle_key(mut app, .Enter, 1u64)
+
+    assert app.should_switch
+    assert !app.should_create
+}
+
+test "handle_mouse left press on first card selects and switches" {
+    let cards: Vec<Rect> = [
+        Rect { x: 0u64, y: 0u64, width: 10u64, height: 5u64 },
+        Rect { x: 12u64, y: 0u64, width: 10u64, height: 5u64 },
+        Rect { x: 0u64, y: 7u64, width: 10u64, height: 5u64 },
+    ]
+    let app = App.new([input_session("a"), input_session("b"), input_session("c")], .None)
+    handle_mouse(mut app, MouseEvent { button: .Left, x: 6u64, y: 3u64, kind: .Press }, cards)
+    assert app.selected_index == 0u64
+    assert app.should_switch
+}
+
+test "handle_mouse click on second card selects index 1" {
+    let cards: Vec<Rect> = [
+        Rect { x: 0u64, y: 0u64, width: 10u64, height: 5u64 },
+        Rect { x: 12u64, y: 0u64, width: 10u64, height: 5u64 },
+        Rect { x: 0u64, y: 7u64, width: 10u64, height: 5u64 },
+    ]
+    let app = App.new([input_session("a"), input_session("b"), input_session("c")], .None)
+    handle_mouse(mut app, MouseEvent { button: .Left, x: 15u64, y: 2u64, kind: .Press }, cards)
+    assert app.selected_index == 1u64
+    assert app.should_switch
+}
+
+test "handle_mouse click outside any card does nothing" {
+    let cards: Vec<Rect> = [
+        Rect { x: 0u64, y: 0u64, width: 10u64, height: 5u64 },
+        Rect { x: 12u64, y: 0u64, width: 10u64, height: 5u64 },
+        Rect { x: 0u64, y: 7u64, width: 10u64, height: 5u64 },
+    ]
+    let app = App.new([input_session("a"), input_session("b"), input_session("c")], .None)
+    app.selected_index = 2u64
+    handle_mouse(mut app, MouseEvent { button: .Left, x: 50u64, y: 50u64, kind: .Press }, cards)
+    assert app.selected_index == 2u64
+    assert !app.should_switch
+}
+
+test "handle_mouse ignores right click, release, and scroll" {
+    let cards: Vec<Rect> = [Rect { x: 0u64, y: 0u64, width: 10u64, height: 5u64 }]
+
+    let app1 = App.new([input_session("a")], .None)
+    handle_mouse(mut app1, MouseEvent { button: .Right, x: 1u64, y: 1u64, kind: .Press }, cards)
+    assert !app1.should_switch
+
+    let app2 = App.new([input_session("a")], .None)
+    handle_mouse(mut app2, MouseEvent { button: .Left, x: 1u64, y: 1u64, kind: .Release }, cards)
+    assert !app2.should_switch
+
+    let app3 = App.new([input_session("a")], .None)
+    handle_mouse(mut app3, MouseEvent { button: .ScrollUp, x: 1u64, y: 1u64, kind: .Press }, cards)
+    assert !app3.should_switch
+}
+
+test "parse_key_event tab byte returns Tab" {
+    let data: [u8; 1] = [0x09u8]
+    assert parse_key_event(data) == .Tab
+}
+
+test "handle_key tab toggles view mode" {
+    let app = App.new([input_session("one")], .None)
+    assert app.view_mode == .Grid
+    handle_key(mut app, .Tab, 1u64)
+    assert app.view_mode == .List
+}
+
+test "handle_key tab toggles during search mode" {
+    let app = App.new([input_session("one")], .None)
+    app.start_search()
+    app.push_search_char("o")
+    handle_key(mut app, .Tab, 1u64)
+    assert app.view_mode == .List
+    assert app.is_searching()
+}
+
+test "handle_key Ctrl+HJKL navigation" {
+    let app1 = App.new([input_session("a"), input_session("b"), input_session("c")], .None)
+    app1.selected_index = 1u64
+    handle_key(mut app1, .Ctrl('h'), 3u64)
+    assert app1.selected_index == 0u64
+
+    let app2 = App.new([input_session("a"), input_session("b"), input_session("c")], .None)
+    handle_key(mut app2, .Ctrl('l'), 3u64)
+    assert app2.selected_index == 1u64
+
+    let app3 = App.new([input_session("a"), input_session("b"), input_session("c"), input_session("d")], .None)
+    handle_key(mut app3, .Ctrl('j'), 2u64)
+    assert app3.selected_index == 2u64
+
+    let app4 = App.new([input_session("a"), input_session("b"), input_session("c"), input_session("d")], .None)
+    app4.selected_index = 2u64
+    handle_key(mut app4, .Ctrl('k'), 2u64)
+    assert app4.selected_index == 0u64
+
+    let app5 = App.new([input_session("alpha"), input_session("also"), input_session("ant")], .None)
+    app5.start_search()
+    app5.push_search_char("a")
+    handle_key(mut app5, .Ctrl('j'), 1u64)
+    assert app5.selected_index == 1u64
+    assert app5.is_searching()
+
+    let app6 = App.new([input_session("a"), input_session("b"), input_session("c")], .None)
+    app6.selected_index = 0u64
+    handle_key(mut app6, .Ctrl('h'), 3u64)
+    assert app6.selected_index == 0u64
+}
+
+test "parse_key_event Ctrl+H/J disambiguation" {
+    let bs: [u8; 1] = [0x08u8]
+    assert parse_key_event(bs) == .Ctrl('h')
+    let del: [u8; 1] = [0x7fu8]
+    assert parse_key_event(del) == .Backspace
+    let lf: [u8; 1] = [0x0au8]
+    assert parse_key_event(lf) == .Ctrl('j')
+    let cr: [u8; 1] = [0x0du8]
+    assert parse_key_event(cr) == .Enter
+}
+
+test "handle_key list mode navigation" {
+    let app = App.new([input_session("a"), input_session("b"), input_session("c")], .None)
+    app.view_mode = .List
+    handle_key(mut app, .Arrow(.Down), 1u64)
+    assert app.selected_index == 1u64
+    handle_key(mut app, .Arrow(.Down), 1u64)
+    assert app.selected_index == 2u64
+    handle_key(mut app, .Arrow(.Up), 1u64)
+    assert app.selected_index == 1u64
+}
+
+test "handle_list_mouse selects and ignores clicks" {
+    let area = Rect { x: 0u64, y: 0u64, width: 80u64, height: 20u64 }
+
+    let app1 = App.new([input_session("a"), input_session("b"), input_session("c")], .None)
+    handle_list_mouse(mut app1, MouseEvent { button: .Left, x: 5u64, y: 3u64, kind: .Press }, area)
+    assert app1.selected_index == 2u64
+    assert app1.should_switch
+
+    let app2 = App.new([input_session("a"), input_session("b")], .None)
+    handle_list_mouse(mut app2, MouseEvent { button: .Left, x: 5u64, y: 15u64, kind: .Press }, area)
+    assert !app2.should_switch
+
+    let app3 = App.new([input_session("a")], .None)
+    handle_list_mouse(mut app3, MouseEvent { button: .Right, x: 5u64, y: 1u64, kind: .Press }, area)
+    assert !app3.should_switch
+}
+
+test "error dismissal" {
+    let app1 = App.new([input_session("dev")], .None)
+    app1.error = .Some("boom")
+    handle_key(mut app1, .Char("j"), 1u64)
+    assert app1.error == .None
+    assert !app1.is_searching()
+    assert !app1.should_quit
+
+    let app2 = App.new([input_session("dev")], .None)
+    app2.error = .Some("boom")
+    handle_key(mut app2, .Escape, 1u64)
+    assert app2.should_quit
+
+    let app3 = App.new([input_session("dev")], .None)
+    app3.error = .Some("boom")
+    handle_key(mut app3, .Ctrl('c'), 1u64)
+    assert app3.should_quit
+
+    let app4 = App.new([input_session("dev")], .None)
+    app4.error = .Some("boom")
+    handle_key(mut app4, .Ctrl('d'), 1u64)
+    assert !app4.should_delete
+    assert app4.error == .None
+}

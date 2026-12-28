@@ -1,0 +1,167 @@
+namespace tm
+
+pub const ENTER_ALT_SCREEN: str = "\x1b[?1049h"
+pub const LEAVE_ALT_SCREEN: str = "\x1b[?1049l"
+pub const HIDE_CURSOR: str = "\x1b[?25l"
+pub const SHOW_CURSOR: str = "\x1b[?25h"
+pub const CLEAR_SCREEN: str = "\x1b[2J\x1b[H"
+pub const ENABLE_MOUSE: str = "\x1b[?1000h\x1b[?1006h"
+pub const DISABLE_MOUSE: str = "\x1b[?1000l\x1b[?1006l"
+pub const BEGIN_SYNC: str = "\x1b[?2026h"
+pub const END_SYNC: str = "\x1b[?2026l"
+
+// Wait bitmask bits returned by `std.os.term_wait`.
+pub const WAIT_INPUT: i32 = 1i32
+pub const WAIT_RESIZE: i32 = 2i32
+pub const WAIT_RESUMED: i32 = 16i32
+
+pub layer TermExitBridgeLive: std.os.TermExitBridge needs { std.os.Libc } {
+    fn enter_raw(input: i32, output: i32) -> i32 {
+        std.os.term_exit_enter_raw(input, output)
+    }
+    fn abort_enter() -> i32 {
+        std.os.term_exit_abort_enter()
+    }
+    fn write_owned_once(fd: i32, buf: [u8]) -> (i64, i32) {
+        std.os.term_exit_write_owned_once(fd, buf)
+    }
+    fn read_owned_once(fd: i32, mut buf: [u8]) -> (i64, i32) {
+        std.os.term_exit_read_owned_once(fd, mut buf)
+    }
+}
+
+pub layer TermWaitBridgeLive: std.os.TermWaitBridge needs { std.os.Libc } {
+    fn take_resumed() -> i32 {
+        std.os.term_exit_take_resumed()
+    }
+    fn resume_err_for(fd: i32) -> i32 {
+        std.os.term_exit_resume_err_for(fd)
+    }
+    fn resume_err_for_wait(fd: i32, extra_fd: i32) -> i32 {
+        std.os.term_exit_resume_err_for_wait(fd, extra_fd)
+    }
+    fn wait_watch_tty(fd: i32, extra_fd: i32, owner_in: i32, owner_out: i32) -> i32 {
+        std.os.term_exit_wait_watch_tty(fd, extra_fd, owner_in, owner_out)
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Terminal {
+    pub active: bool,
+    pub managed_tty: bool,
+}
+
+pub fn Terminal.new() -> Terminal {
+    Terminal { active: false, managed_tty: false }
+}
+
+pub fn Terminal.enter(mut term: Terminal)
+    needs { std.os.Libc, std.os.TermExitBridge, std.sys.Stdio }
+{
+    if term.active { return }
+    let both_tty = std.sys.Stdio.is_tty(0i32) && std.sys.Stdio.is_tty(1i32)
+    if both_tty && std.os.term_enter(0i32, 1i32) == 0i32 {
+        term.managed_tty = true
+        let _ = std.os.term_exit_step_for(1i32, 1i32, ENTER_ALT_SCREEN, LEAVE_ALT_SCREEN)
+        let _ = std.os.term_exit_step_for(1i32, 1i32, HIDE_CURSOR, SHOW_CURSOR)
+        let _ = std.os.term_exit_step_for(1i32, 1i32, ENABLE_MOUSE, DISABLE_MOUSE)
+    } else {
+        term.managed_tty = false
+        write_out_best_effort(ENTER_ALT_SCREEN)
+        write_out_best_effort(HIDE_CURSOR)
+        write_out_best_effort(ENABLE_MOUSE)
+    }
+    term.active = true
+}
+
+pub fn Terminal.restore(mut term: Terminal)
+    needs { std.os.Libc, std.sys.Stdio }
+{
+    if !term.active { return }
+    if term.managed_tty {
+        let _ = std.os.term_exit_finish_for(1i32, 1i32)
+        let _ = std.os.term_leave(0i32)
+        term.managed_tty = false
+    } else {
+        write_out_best_effort(DISABLE_MOUSE)
+        write_out_best_effort(SHOW_CURSOR)
+        write_out_best_effort(LEAVE_ALT_SCREEN)
+    }
+    term.active = false
+}
+
+priv fn write_out_best_effort(bytes: [u8]) needs { std.sys.Stdio } {
+    let _ok = try {
+        std.sys.Stdio.write_out_no_sigpipe(bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn write_all_term(bytes: [u8]) needs { std.os.Libc, std.os.TermExitBridge } {
+    let offset: u64 = 0u64
+    let total = bytes.len()
+    while offset < total {
+        let rc = std.os.term_write_once(1i32, bytes[offset..total])
+        if rc > 0i64 {
+            offset += rc.to_u64()
+        } else if rc == -std.os.EINTR.to_i64() {
+            continue
+        } else if rc == -std.os.EAGAIN.to_i64() {
+            let _ = std.os.term_poll(1i32, std.os.POLLOUT, 50i32)
+        } else {
+            break
+        }
+    }
+}
+
+/// Write a full frame wrapped in synchronized-update markers (DECSET 2026) so
+/// the terminal presents it atomically instead of painting mid-frame state.
+pub fn write_frame(term: Terminal, frame: str)
+    needs { std.os.Libc, std.os.TermExitBridge, std.sys.Stdio }
+{
+    let buf = std.bytes.Bytes.with_capacity(BEGIN_SYNC.len() + frame.len() + END_SYNC.len())
+    buf.push_str(BEGIN_SYNC)
+    buf.push_str(frame)
+    buf.push_str(END_SYNC)
+    if term.managed_tty {
+        write_all_term(buf.view_of())
+    } else {
+        write_out_best_effort(buf.view_of())
+    }
+}
+
+pub fn get_terminal_size() -> TerminalSize needs { std.os.Libc } {
+    try {
+        let ws = std.os.term_winsize(1i32)?
+        let rows = if ws.rows > 0u16 { ws.rows.to_u64() } else { 24u64 }
+        let cols = if ws.cols > 0u16 { ws.cols.to_u64() } else { 80u64 }
+        TerminalSize { rows, cols }
+    } catch {
+        std.os.Errno { .. } => TerminalSize { rows: 24u64, cols: 80u64 },
+    }
+}
+
+pub fn wait_terminal_input(term: Terminal, timeout_ns: i64) -> i32
+    needs { std.os.Libc, std.os.TermWaitBridge }
+{
+    if term.managed_tty {
+        std.os.term_wait(0i32, timeout_ns)
+    } else {
+        let timeout_ms: i32 = if timeout_ns <= 0i64 {
+            0i32
+        } else {
+            let ms = (timeout_ns + 999999i64) / 1000000i64
+            if ms > 60000i64 { 60000i32 } else { ms.to_i32() }
+        }
+        let rc = std.os.term_poll(0i32, std.os.POLLIN, timeout_ms)
+        if rc > 0i32 { WAIT_INPUT } else { rc }
+    }
+}
+
+pub fn read_terminal_bytes(mut buf: [u8]) -> i64
+    needs { std.os.Libc, std.os.TermExitBridge }
+{
+    std.os.term_read_once(0i32, mut buf)
+}

@@ -1,0 +1,144 @@
+namespace tm
+
+pub const MIN_CARD_WIDTH: u64 = 32u64
+pub const MIN_CARD_HEIGHT: u64 = 10u64
+pub const CARD_GAP: u64 = 2u64
+pub const FOOTER_HEIGHT: u64 = 1u64
+
+priv fn sub_sat(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { 0u64 }
+}
+
+priv fn abs_diff(a: u64, b: u64) -> u64 {
+    if a >= b { a - b } else { b - a }
+}
+
+priv fn div_ceil(a: u64, b: u64) -> u64 {
+    if a == 0u64 { 0u64 } else { (a - 1u64) / b + 1u64 }
+}
+
+/// Calculate the grid layout that best fits `item_count` cards into `area`.
+pub fn calculate_grid(
+    area: Rect,
+    item_count: u64,
+    min_card_width: Option<u64> = .None,
+    forced_columns: Option<u64> = .None,
+) -> GridLayout {
+    if item_count == 0u64 || area.width == 0u64 || area.height == 0u64 {
+        return GridLayout { columns: 1u64, rows: 0u64, cards: [] }
+    }
+
+    let auto_columns = match forced_columns {
+        .Some(c) => c,
+        .None => calculate_automatic_columns(area, item_count, min_card_width),
+    }
+    let clamped_hi = if item_count < auto_columns { item_count } else { auto_columns }
+    let columns = if clamped_hi < 1u64 { 1u64 } else { clamped_hi }
+    let rows = div_ceil(item_count, columns)
+
+    let total_gap_width = CARD_GAP * sub_sat(columns, 1u64)
+    let raw_usable_w = sub_sat(area.width, total_gap_width)
+    let usable_width = if raw_usable_w < columns { columns } else { raw_usable_w }
+    let base_card_width = usable_width / columns
+    let extra_width = usable_width % columns
+
+    let total_gap_height = CARD_GAP * sub_sat(rows, 1u64)
+    let raw_usable_h = sub_sat(area.height, total_gap_height)
+    let usable_height = if raw_usable_h < rows { rows } else { raw_usable_h }
+    let base_card_height = usable_height / rows
+    let extra_height = usable_height % rows
+
+    let cards: Vec<Rect> = Vec.with_capacity(item_count)
+    for index in 0u64..item_count {
+        let col = index % columns
+        let row = index / columns
+        let card_width = base_card_width + (if col < extra_width { 1u64 } else { 0u64 })
+        let card_height = base_card_height + (if row < extra_height { 1u64 } else { 0u64 })
+
+        let x_offset: u64 = 0u64
+        for prev_col in 0u64..col {
+            x_offset += base_card_width + (if prev_col < extra_width { 1u64 } else { 0u64 })
+        }
+        x_offset += CARD_GAP * col
+
+        let y_offset: u64 = 0u64
+        for prev_row in 0u64..row {
+            y_offset += base_card_height + (if prev_row < extra_height { 1u64 } else { 0u64 })
+        }
+        y_offset += CARD_GAP * row
+
+        cards.push(Rect {
+            x: area.x + x_offset,
+            y: area.y + y_offset,
+            width: card_width,
+            height: card_height,
+        })
+    }
+
+    GridLayout { columns, rows, cards }
+}
+
+@derive(Copy)
+priv struct GridScore {
+    single_axis_penalty: u64,
+    empty_slots: u64,
+    aspect_penalty: u64,
+    card_area: u64,
+}
+
+priv fn score_better(a: GridScore, b: GridScore) -> bool {
+    if a.single_axis_penalty != b.single_axis_penalty {
+        return a.single_axis_penalty < b.single_axis_penalty
+    }
+    if a.empty_slots != b.empty_slots {
+        return a.empty_slots < b.empty_slots
+    }
+    if a.aspect_penalty != b.aspect_penalty {
+        return a.aspect_penalty < b.aspect_penalty
+    }
+    // Higher card area is better.
+    a.card_area > b.card_area
+}
+
+priv fn calculate_automatic_columns(area: Rect, item_count: u64, min_card_width: Option<u64>) -> u64 {
+    if min_card_width is .Some(mcw) {
+        let clamped = if mcw < 1u64 { 1u64 } else { mcw }
+        let denom = clamped + CARD_GAP
+        let cols = (area.width + CARD_GAP) / denom
+        return if cols < 1u64 { 1u64 } else { cols }
+    }
+
+    let best_columns: u64 = 1u64
+    let best_score: Option<GridScore> = .None
+
+    for columns in 1u64..=item_count {
+        let rows = div_ceil(item_count, columns)
+        let empty_slots = columns * rows - item_count
+        let single_axis_penalty = if item_count > 2u64 && (columns == 1u64 || rows == 1u64) {
+            1u64
+        } else {
+            0u64
+        }
+
+        let gap_w = CARD_GAP * sub_sat(columns, 1u64)
+        let card_width = sub_sat(area.width, gap_w) / columns
+        let gap_h = CARD_GAP * sub_sat(rows, 1u64)
+        let card_height = sub_sat(area.height, gap_h) / rows
+
+        // 16:10-ish aspect target (width*10 vs height*16).
+        let aspect_penalty = abs_diff(card_width * 10u64, card_height * 16u64)
+        let card_area = card_width * card_height
+
+        let score = GridScore { single_axis_penalty, empty_slots, aspect_penalty, card_area }
+        let is_better = match best_score {
+            .None => true,
+            .Some(prev) => score_better(score, prev),
+        }
+        if is_better {
+            best_score = .Some(score)
+            best_columns = columns
+        }
+    }
+
+    best_columns
+}

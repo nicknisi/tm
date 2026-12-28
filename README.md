@@ -1,7 +1,7 @@
 <h1 align="center">tm</h1>
 
 <p align="center">
-  tmux session switcher with live pane previews — grid or list view.
+  tmux session switcher with live pane previews - grid or list view.
 </p>
 
 <p align="center">
@@ -11,7 +11,7 @@
 
 ## Why
 
-`tmux choose-tree` lists session names. That's it. `tm` shows you what's actually in each session — a grid of live pane previews — and lets you jump to one with the arrow keys. Press Tab to toggle to a list view with a preview pane.
+`tmux choose-tree` lists session names. That's it. `tm` shows you what's actually in each session - a grid of live pane previews - and lets you jump to one with the arrow keys. Press Tab to toggle to a list view with a preview pane.
 
 ## Install
 
@@ -32,10 +32,10 @@ brew install tm
 
 ```sh
 git clone https://github.com/nicknisi/tm && cd tm
-bun install && bun run build
+mkdir -p dist && blood build --release -o dist/tm
 ```
 
-The compiled binary is at `dist/tm`. Requires [Bun](https://bun.sh) when building from source. The Homebrew install is a standalone binary — no runtime needed.
+The compiled binary is at `dist/tm`. Requires [Blood](https://blood-lang.org) when building from source. The Homebrew install is a standalone native binary - no runtime needed.
 
 ## Usage
 
@@ -76,35 +76,32 @@ Then press `prefix + s` to open the switcher.
 
 ## How it works
 
-`tm` shells out to `tmux list-sessions` and `tmux capture-pane` for each session, lays out the previews in an aspect-ratio-scored grid (or a scrollable list with a side preview pane), and renders the whole thing with raw ANSI escape sequences — no TUI framework.
+`tm` is written in [Blood](https://blood-lang.org) with zero external packages. It shells out to `tmux list-sessions` and `tmux capture-pane` for each session, lays out the previews in an aspect-ratio-scored grid (or a scrollable list with a side preview pane), and renders the whole thing with raw ANSI escape sequences - no TUI framework.
 
-On `Enter`, it calls `tmux switch-client -t <session-id>` and exits.
+On `Enter`, it calls `tmux switch-client -t <session-id>` (or `tmux attach-session` outside tmux) and exits.
 
 ## Development
 
 ```sh
-bun install                  # Install dependencies
-bun run dev                  # Run directly without compiling
-bun run build                # Compile to dist/tm
-bun run typecheck            # Type-check with tsc
-bun run lint                 # Lint with oxlint
-bun run format               # Format with oxfmt
-bun run format:check         # Check formatting without writing
-bun test                     # Run unit tests
+blood run                                    # Build and run directly
+mkdir -p dist && blood build --release -o dist/tm  # Compile native binary to dist/tm
+blood check                                  # Type-check and ownership-check
+blood lint                                   # Run soundness, style, and dead-code lints
+blood test                                   # Run unit tests
 ```
 
 ### Cross-compilation
 
-The release workflow compiles binaries for four platforms:
+The release workflow compiles native binaries for four platforms:
 
-| Target                    | Artifact           |
-| ------------------------- | ------------------ |
-| macOS ARM (Apple Silicon) | `tm-darwin-arm64`  |
-| macOS x86_64 (Intel)      | `tm-darwin-x86_64` |
-| Linux x86_64              | `tm-linux-x86_64`  |
-| Linux ARM64 (aarch64)     | `tm-linux-arm64`   |
+| Target                    | Blood target  | Artifact           |
+| ------------------------- | ------------- | ------------------ |
+| macOS ARM (Apple Silicon) | `macos-arm64` | `tm-darwin-arm64`  |
+| macOS x86_64 (Intel)      | `macos-x64`   | `tm-darwin-x86_64` |
+| Linux x86_64              | `linux-x64`   | `tm-linux-x86_64`  |
+| Linux ARM64 (aarch64)     | `linux-arm64` | `tm-linux-arm64`   |
 
-Binaries are compiled with `bun build --compile --minify` and distributed as `.tar.gz` archives attached to GitHub Releases.
+Binaries are compiled with `blood build --release --target=...` and distributed as `.tar.gz` archives attached to GitHub Releases.
 
 ### Release process
 

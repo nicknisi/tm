@@ -1,0 +1,85 @@
+namespace tm
+
+@derive(Eq, Show)
+pub struct Session {
+    pub id: str,
+    pub name: str,
+    pub attached: bool,
+    pub window_count: u64,
+    pub current_window: Option<str>,
+    pub last_activity: Option<str>,
+    pub preview: Vec<str>,
+    pub preview_error: Option<str>,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: u64,
+    pub y: u64,
+    pub width: u64,
+    pub height: u64,
+}
+
+@derive(Eq, Show)
+pub struct GridLayout {
+    pub columns: u64,
+    pub rows: u64,
+    pub cards: Vec<Rect>,
+}
+
+@derive(Copy, Eq, Show)
+pub struct TerminalSize {
+    pub rows: u64,
+    pub cols: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ViewMode {
+    Grid,
+    List,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+@derive(Eq, Show)
+pub enum KeyEvent {
+    Char(str),
+    Enter,
+    Escape,
+    Backspace,
+    Tab,
+    Arrow(Direction),
+    Ctrl(u8),
+    Unknown,
+}
+
+@derive(Copy, Eq, Show)
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+    ScrollUp,
+    ScrollDown,
+    Other,
+}
+
+@derive(Copy, Eq, Show)
+pub enum MouseKind {
+    Press,
+    Release,
+    Move,
+}
+
+@derive(Copy, Eq, Show)
+pub struct MouseEvent {
+    pub button: MouseButton,
+    pub x: u64,
+    pub y: u64,
+    pub kind: MouseKind,
+}

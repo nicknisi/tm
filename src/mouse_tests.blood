@@ -1,0 +1,61 @@
+namespace tm
+
+test "parse_mouse_event parses left-click press" {
+    let ev = parse_mouse_event("\x1b[<0;10;5M")
+    assert ev == .Some(MouseEvent { button: .Left, x: 10u64, y: 5u64, kind: .Press })
+}
+
+test "parse_mouse_event parses left-click release" {
+    let ev = parse_mouse_event("\x1b[<0;10;5m")
+    assert ev == .Some(MouseEvent { button: .Left, x: 10u64, y: 5u64, kind: .Release })
+}
+
+test "parse_mouse_event parses right-click" {
+    let ev = parse_mouse_event("\x1b[<2;7;3M")
+    let .Some(m) = ev else { assert false; return }
+    assert m.button == .Right
+}
+
+test "parse_mouse_event parses scroll up" {
+    let ev = parse_mouse_event("\x1b[<64;1;1M")
+    let .Some(m) = ev else { assert false; return }
+    assert m.button == .ScrollUp
+}
+
+test "parse_mouse_event parses scroll down" {
+    let ev = parse_mouse_event("\x1b[<65;1;1M")
+    let .Some(m) = ev else { assert false; return }
+    assert m.button == .ScrollDown
+}
+
+test "parse_mouse_event parses move (motion bit set)" {
+    let ev = parse_mouse_event("\x1b[<32;5;5M")
+    let .Some(m) = ev else { assert false; return }
+    assert m.kind == .Move
+}
+
+test "parse_mouse_event returns None for non-mouse data" {
+    assert parse_mouse_event("hello") == .None
+    assert parse_mouse_event("\x1b[A") == .None
+}
+
+test "parse_mouse_event returns None for short buffer" {
+    assert parse_mouse_event("\x1b[<") == .None
+}
+
+test "parse_mouse_event parses large coordinates" {
+    let ev = parse_mouse_event("\x1b[<0;250;180M")
+    assert ev == .Some(MouseEvent { button: .Left, x: 250u64, y: 180u64, kind: .Press })
+}
+
+test "is_mouse_sequence detects SGR mouse prefix" {
+    assert is_mouse_sequence("\x1b[<0;1;1M")
+}
+
+test "is_mouse_sequence rejects arrow key" {
+    assert !is_mouse_sequence("\x1b[A")
+}
+
+test "is_mouse_sequence rejects empty buffer" {
+    assert !is_mouse_sequence("")
+}

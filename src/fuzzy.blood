@@ -1,0 +1,25 @@
+namespace tm
+
+/// Subsequence fuzzy match. Each character of `query` must appear in `name`
+/// in order. Case-insensitive. Empty query matches everything.
+pub fn fuzzy_matches(name: str, query: str) -> bool {
+    let lower_query = std.text.lower(query)
+    if lower_query.is_empty() { return true }
+
+    let lower_name = std.text.lower(name)
+    let name_idx: u64 = 0u64
+    let name_len = lower_name.len()
+    for query_ch in lower_query.chars() {
+        let found = false
+        while name_idx < name_len {
+            let d = std.text.decode_char(lower_name, name_idx)
+            name_idx += d.len
+            if d.c == query_ch {
+                found = true
+                break
+            }
+        }
+        if !found { return false }
+    }
+    true
+}
