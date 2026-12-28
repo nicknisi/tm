@@ -1,6 +1,6 @@
 namespace tm
 
-pub const VERSION: str = "0.4.5" // x-release-please-version
+pub const VERSION: str = "0.5.0" // x-release-please-version
 priv const REFRESH_INTERVAL_NS: u64 = 500000000u64
 
 pub fn help_text() -> str {
