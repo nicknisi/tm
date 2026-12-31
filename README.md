@@ -18,13 +18,13 @@
 ### Homebrew
 
 ```sh
-brew install nicknisi/formulae/tm
+brew install nicknisi/tap/tm
 ```
 
 Or, equivalently:
 
 ```sh
-brew tap nicknisi/formulae
+brew tap nicknisi/tap
 brew install tm
 ```
 
@@ -112,7 +112,7 @@ Releases are automated with [release-please](https://github.com/googleapis/relea
 3. Merge the PR to trigger the release pipeline
 4. Binaries are built, attached to the GitHub Release, and the Homebrew formula is auto-updated
 
-The formula lives at [`nicknisi/homebrew-formulae`](https://github.com/nicknisi/homebrew-formulae). A reference copy of the formula is also tracked in `Formula/tm.rb` in this repo.
+The formula lives at [`nicknisi/homebrew-tap`](https://github.com/nicknisi/homebrew-tap). A reference copy of the formula is also tracked in `Formula/tm.rb` in this repo.
 
 ## License
 
